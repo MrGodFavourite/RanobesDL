@@ -108,10 +108,10 @@ class CaptchaActivity : ComponentActivity() {
         )
 
         setContent {
-            val settings by settingsRepo.settingsFlow.collectAsState(initial = UserSettings())
+            val userSettings by settingsRepo.settingsFlow.collectAsState(initial = UserSettings())
             RanobesDLTheme(
-                themeMode = settings.themeMode,
-                dynamicColor = settings.dynamicColor,
+                themeMode = userSettings.themeMode,
+                dynamicColor = userSettings.dynamicColor,
             ) {
                 Scaffold(
                     topBar = {
