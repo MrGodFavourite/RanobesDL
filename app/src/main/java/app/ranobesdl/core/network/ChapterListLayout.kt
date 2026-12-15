@@ -108,7 +108,7 @@ data class ChapterListLayout(
      * Returns the distinct list page numbers required to cover [chapterNumbers], preserving
      * encounter order.
      */
-    fun pagesNeededForChapters(chapterNumbers: Collection<Int>): List<Int> {
+    fun pagesNeededForChapters(chapterNumbers: Iterable<Int>): List<Int> {
         val pages = LinkedHashSet<Int>()
         for (num in chapterNumbers) {
             locateChapter(num)?.let { pages += it.page }
