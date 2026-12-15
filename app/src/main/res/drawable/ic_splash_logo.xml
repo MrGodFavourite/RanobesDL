@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Indigo rounded badge inside splash safe zone -->
+    <path
+        android:fillColor="#283593"
+        android:pathData="M36,24 L72,24 C78.6,24 84,29.4 84,36 L84,72 C84,78.6 78.6,84 72,84 L36,84 C29.4,84 24,78.6 24,72 L24,36 C24,29.4 29.4,24 36,24 Z" />
+    <!-- Open book pages -->
+    <path
+        android:fillColor="#FAF8F5"
+        android:pathData="M32,45 C32,43.5 33.2,42.4 34.7,42.7 C40.5,43.8 46,46.1 50.5,49.6 L50.5,69.5 C46.1,66.4 40.3,64.4 34.4,63.7 C33,63.5 32,62.3 32,60.9 Z" />
+    <path
+        android:fillColor="#FAF8F5"
+        android:pathData="M76,45 C76,43.5 74.8,42.4 73.3,42.7 C67.5,43.8 62,46.1 57.5,49.6 L57.5,69.5 C61.9,66.4 67.7,64.4 73.6,63.7 C75,63.5 76,62.3 76,60.9 Z" />
+    <!-- Warm amber download arrow -->
+    <path
+        android:fillColor="#FFB74D"
+        android:pathData="M51.7,33 L56.3,33 C57.2,33 57.8,33.7 57.8,34.5 L57.8,51 L62.5,51 C63.8,51 64.5,52.5 63.6,53.5 L55.1,62.8 C54.5,63.5 53.5,63.5 52.9,62.8 L44.4,53.5 C43.5,52.5 44.2,51 45.5,51 L50.2,51 L50.2,34.5 C50.2,33.7 50.8,33 51.7,33 Z" />
+</vector>

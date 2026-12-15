@@ -4,6 +4,8 @@ on:
   push:
     branches: [main, master]
     tags: ['v*']
+  pull_request:
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -24,6 +26,9 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --stacktrace
+
       - name: Build debug APK
         run: gradle assembleDebug --stacktrace
 
@@ -35,7 +40,7 @@ jobs:
           name: RanobesDL-apk
           path: RanobesDL.apk
 
-      # Pushing a tag like v1.0 also creates a Release with the APK attached.
+      # Pushing a tag like v2.0.0 also creates a GitHub Release with the APK attached.
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
