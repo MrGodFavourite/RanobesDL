@@ -11,7 +11,7 @@ import java.io.IOException
 
 /**
  * Pure-JVM HTML/JSON parser for Ranobes pages.
- * Keeps all proven selectors while upgrading chapter parsing to preserve bold, italics, and images.
+ * Keeps all proven selectors from Ranobes DL and QuickNovel's RanobesProvider.
  */
 object RanobesParser {
 
@@ -21,6 +21,8 @@ object RanobesParser {
     private val SKIP_TAGS = setOf(
         "script", "style", "iframe", "ins", "noscript", "button", "form", "input", "svg", "nav"
     )
+
+    private val COVER_URL_REGEX = Regex("""url\(\s*['"]?([^'")\s]+)""")
 
     fun escapeXml(input: String): String =
         ILLEGAL_XML.replace(input, "")
@@ -57,11 +59,60 @@ object RanobesParser {
     fun isChallenge(body: String): Boolean =
         body.contains("vb-challenge-form") ||
             body.contains("name=\"vb_challenge\"") ||
+            body.contains("name=vb_challenge") ||
             body.contains("Just a moment...") ||
             body.contains("cf-challenge")
 
+    /**
+     * Parses novel cards from `/novels/`, `/tags/genre/<tag>/`, and `/f/l.title=.../` pages.
+     * Uses QuickNovel's proven selectors (`article.shortstory` / `div.short-cont`, `h2.title > a`,
+     * and both `<figure class="cover"><img>` and legacy `background-image: url(...)` covers).
+     */
+    fun parseCatalogPage(html: String, baseUrl: String): List<CatalogNovelCard> {
+        val doc = Jsoup.parse(html, baseUrl)
+        val baseHttp = baseUrl.toHttpUrlOrNull()
+        val cards = doc.select("article.shortstory").ifEmpty { doc.select("div.short-cont") }
+        return cards.mapNotNull { card ->
+            val link = card.selectFirst("h2.title > a") ?: return@mapNotNull null
+            val href = link.attr("href").trim()
+            val url = resolveAbsoluteUrl(href, baseHttp) ?: return@mapNotNull null
+            val title = link.text().trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            CatalogNovelCard(
+                url = url,
+                title = title,
+                coverUrl = extractCardCover(card, baseHttp),
+            )
+        }
+    }
+
+    private fun extractCardCover(card: Element, baseHttp: okhttp3.HttpUrl?): String? {
+        val img = card.selectFirst("figure.cover img, a.poster img, img.cover__img")
+        val src = img?.let {
+            it.attr("src").ifBlank { it.attr("data-src") }.ifBlank { it.attr("data-original") }
+        }?.trim()
+        if (!src.isNullOrBlank() && !src.startsWith("data:", ignoreCase = true)) {
+            return resolveAbsoluteUrl(src, baseHttp)
+        }
+        val style = (card.selectFirst("figure.cover")
+            ?: card.selectFirst("div.cont.showcont > div > a > figure"))?.attr("style")
+        val match = COVER_URL_REGEX.find(style ?: return null) ?: return null
+        return resolveAbsoluteUrl(match.groupValues[1], baseHttp)
+    }
+
+    private fun resolveAbsoluteUrl(raw: String, baseHttp: okhttp3.HttpUrl?): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("//")) {
+            val scheme = baseHttp?.scheme ?: "https"
+            return "$scheme:$trimmed"
+        }
+        return baseHttp?.resolve(trimmed)?.toString()
+            ?: trimmed.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+    }
+
     fun parseNovel(url: String, html: String): NovelInfo {
         val doc = Jsoup.parse(html, url)
+        val baseHttp = url.toHttpUrlOrNull()
         val h1 = doc.selectFirst("h1.title")
         val title = h1?.let { h -> h.ownText().trim().ifEmpty { h.text().trim() } }
             ?.takeIf { it.isNotEmpty() }
@@ -72,6 +123,7 @@ object RanobesParser {
             ?.select("a")
             ?.joinToString(", ") { it.text().trim() }
             ?.takeIf { it.isNotBlank() }
+            ?: doc.select("h1.title > span").lastOrNull()?.text()?.trim()?.takeIf { it.isNotBlank() }
             ?: "Unknown"
 
         val cover = doc.selectFirst("div.poster > a > img")
@@ -86,9 +138,51 @@ object RanobesParser {
             ?.absUrl("href")
             ?.takeIf { it.isNotBlank() }
             ?: Regex("/novels/(\\d+)").find(url)?.groupValues?.get(1)?.let { id ->
-                url.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}/chapters/$id/" }
+                baseHttp?.let { "${it.scheme}://${it.host}/chapters/$id/" }
             }
             ?: throw IOException("Chapter list link not found")
+
+        val genres = doc.select("#mc-fs-genre a")
+            .map { it.text().trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        val rating = doc.selectFirst("#rate_b > div > div > div > span.bold")
+            ?.text()
+            ?.substringBefore("/")
+            ?.trim()
+            ?.toFloatOrNull()
+
+        val votes = doc.selectFirst("div.rate-stat-num > span.small.grey")
+            ?.text()
+            ?.filter { it.isDigit() }
+            ?.toIntOrNull()
+            ?: 0
+
+        val synopsis = doc.selectFirst("div.moreless")?.text()?.trim().orEmpty()
+
+        val status = doc.selectFirst("li[title=Original status in: Chinese, Japanese, English, etc.] > span")
+            ?.text()
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+
+        val novelPageTotalChapters = doc.selectFirst("li[title^=Glossary] span")
+            ?.text()
+            ?.filter { it.isDigit() }
+            ?.toIntOrNull()
+            ?: 0
+
+        // Short novels list chapters directly on the novel page (newest-first in DOM -> reversed to oldest-first)
+        val inlineChapters = doc.select("ul.chapters-scroll-list li")
+            .reversed()
+            .mapIndexedNotNull { index, li ->
+                val href = li.selectFirst("a")?.attr("href")?.trim() ?: return@mapIndexedNotNull null
+                val resolved = resolveAbsoluteUrl(href, baseHttp) ?: return@mapIndexedNotNull null
+                val chTitle = li.selectFirst("span.title")?.text()?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Chapter ${index + 1}"
+                ListPageChapter(url = resolved, title = chTitle)
+            }
 
         return NovelInfo(
             url = url,
@@ -96,6 +190,13 @@ object RanobesParser {
             author = author,
             coverUrl = cover,
             listUrl = listUrl,
+            rating = rating,
+            votes = votes,
+            genres = genres,
+            synopsis = synopsis,
+            status = status,
+            novelPageTotalChapters = novelPageTotalChapters,
+            inlineChapters = inlineChapters,
         )
     }
 
@@ -126,10 +227,12 @@ object RanobesParser {
             val pagesCount = root.optInt("pages_count", 1).coerceAtLeast(1)
             val countAll = root.optInt("count_all", 0).takeIf { it > 0 }
                 ?: if (pagesCount == 1) links.size else null
+            val limit = root.optInt("limit", 0).takeIf { it > 0 }
             ListPageResult(
                 links = links,
                 pagesCount = pagesCount,
                 totalChaptersHint = countAll,
+                limit = limit,
                 chapters = chapters,
             )
         } catch (_: Exception) {

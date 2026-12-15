@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -76,6 +77,7 @@ fun DownloadsScreen(
     val hasFinished = jobs.any { it.status == DownloadStatus.COMPLETED || it.status == DownloadStatus.CANCELLED }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
                 title = {
@@ -335,11 +337,13 @@ private fun DownloadJobCard(
                 }
             }
 
-            // Progress bar + chapters + ETA
+            // Unified progress bar + stage text matching foreground notification
             if (isActive || job.status == DownloadStatus.PAUSED) {
                 val indeterminate = job.status == DownloadStatus.QUEUED ||
                     job.status == DownloadStatus.FETCHING_LIST ||
-                    job.status == DownloadStatus.BUILDING_EPUB
+                    job.status == DownloadStatus.BUILDING_EPUB ||
+                    job.status == DownloadStatus.WAITING_CAPTCHA ||
+                    job.status == DownloadStatus.RATE_LIMITED
                 if (indeterminate) {
                     LinearProgressIndicator(
                         modifier = Modifier
@@ -358,12 +362,28 @@ private fun DownloadJobCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = stringResource(
+                    val leftLabel = when (job.status) {
+                        DownloadStatus.FETCHING_LIST ->
+                            job.statusDetail?.takeIf { it.isNotBlank() }
+                                ?: stringResource(R.string.notif_fetching_list_text)
+                        DownloadStatus.BUILDING_EPUB ->
+                            job.statusDetail?.takeIf { it.isNotBlank() }
+                                ?: stringResource(R.string.notif_building_text)
+                        DownloadStatus.WAITING_CAPTCHA ->
+                            stringResource(R.string.status_waiting_captcha)
+                        DownloadStatus.RATE_LIMITED ->
+                            job.statusDetail?.takeIf { it.isNotBlank() }
+                                ?: stringResource(R.string.status_rate_limited)
+                        DownloadStatus.QUEUED ->
+                            stringResource(R.string.notif_preparing_text)
+                        else -> stringResource(
                             R.string.downloads_progress_chapters,
                             job.completedChapters,
                             job.totalToDownload.coerceAtLeast(1),
-                        ),
+                        )
+                    }
+                    Text(
+                        text = leftLabel,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

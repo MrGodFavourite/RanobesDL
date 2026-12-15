@@ -8,27 +8,29 @@
     <string name="nav_settings">Settings</string>
     <string name="cd_app_logo">Ranobes DL logo</string>
 
-    <!-- Browse & Download Preview -->
+    <!-- Native Browse & Novel Page -->
     <string name="browse_back">Back</string>
-    <string name="browse_forward">Forward</string>
-    <string name="browse_refresh">Refresh</string>
-    <string name="browse_home">Ranobes Home</string>
-    <string name="browse_more">More options</string>
+    <string name="browse_search">Search novels</string>
+    <string name="browse_search_hint">Search Ranobes titles…</string>
+    <string name="browse_toggle_layout">Switch grid or list view</string>
     <string name="browse_download">Download</string>
-    <string name="browse_read_here">Read here</string>
-    <string name="browse_paste_download">Paste novel link…</string>
-    <string name="browse_adblock_on">Ad blocking: On</string>
-    <string name="browse_adblock_off">Ad blocking: Off</string>
-    <string name="browse_preview_title">Download Novel</string>
-    <string name="browse_solve_in_browser">Open in Browser</string>
+    <string name="browse_solve_in_browser">Open Novel</string>
+    <string name="browse_empty_title">No novels found</string>
+    <string name="browse_empty_body">Could not find novels in this section right now.</string>
+    <string name="browse_empty_search_body">No novels matched \"%1$s\".</string>
+    <string name="browse_reset_filters">Show All Novels</string>
+    <string name="browse_novel_read">Read</string>
+    <string name="browse_novel_add_library">Add to Library</string>
+    <string name="browse_novel_in_library">In Library · Manage</string>
+    <string name="browse_novel_synopsis">Synopsis</string>
+    <string name="browse_novel_show_more">Show more</string>
+    <string name="browse_novel_show_less">Show less</string>
+    <string name="browse_chapters_newest">Newest</string>
+    <string name="browse_chapters_oldest">Oldest</string>
+    <string name="browse_load_more_chapters">Load more chapters</string>
 
-    <!-- Preview Sheet (moved from Home) -->
-    <string name="home_url_label">Novel URL</string>
-    <string name="home_url_placeholder">https://ranobes.net/novels/…</string>
-    <string name="home_paste">Paste</string>
+    <!-- Download Range Sheet & Common Labels -->
     <string name="home_clear">Clear</string>
-    <string name="home_fetch_novel">Load Novel</string>
-    <string name="home_fetching">Fetching novel details…</string>
     <string name="home_download_epub">Download EPUB</string>
     <string name="home_range_title">Chapter Range</string>
     <string name="home_range_from">From</string>
@@ -40,7 +42,6 @@
     <string name="home_author_unknown">Unknown author</string>
     <string name="home_queued_snackbar">Added to Downloads</string>
     <string name="home_view_downloads">View</string>
-    <string name="home_clipboard_empty">Clipboard is empty</string>
     <string name="home_error_invalid_url">Enter a valid Ranobes novel link (for example, https://ranobes.net/novels/…).</string>
     <string name="home_error_invalid_range">Chapter range is invalid. Make sure From is at least 1 and not higher than To.</string>
     <string name="home_error_no_internet">No internet connection. Check your network and try again.</string>
@@ -48,13 +49,6 @@
     <string name="home_solve_check">Solve Security Check</string>
     <string name="home_retry">Try Again</string>
     <string name="cd_novel_cover">Cover art for %1$s</string>
-
-    <!-- Ad Block Rules Editor -->
-    <string name="adblock_rules_hint">Edit JSON rules below. Security check domains and core Ranobes scripts remain protected automatically.</string>
-    <string name="adblock_rules_save_action">Save rules</string>
-    <string name="adblock_rules_reset_action">Reset to defaults</string>
-    <string name="adblock_rules_saved">Ad-block rules saved</string>
-    <string name="adblock_rules_reset">Reset to default ad-block rules</string>
 
     <!-- Reader -->
     <string name="reader_title">Reader</string>
@@ -131,6 +125,7 @@
     <string name="status_building_epub">Building EPUB…</string>
     <string name="status_waiting_captcha">Security check needed</string>
     <string name="status_rate_limited">Rate limited, waiting…</string>
+    <string name="status_rate_limited_seconds">Rate limited, waiting %1$ds…</string>
     <string name="status_paused">Paused</string>
     <string name="status_completed">Completed</string>
     <string name="status_failed">Failed</string>
@@ -197,11 +192,6 @@
     <string name="settings_theme_dark">True Dark</string>
     <string name="settings_dynamic_color">Dynamic Color</string>
     <string name="settings_dynamic_color_desc">Match your Android wallpaper colors (Android 12+)</string>
-    <string name="settings_section_browser">Browser &amp; Ad Blocking</string>
-    <string name="settings_adblock_title">Ad &amp; Tracker Blocking</string>
-    <string name="settings_adblock_desc">Blocks ad scripts, pop-ups, redirects, and ad containers while preserving security checks.</string>
-    <string name="settings_adblock_edit_rules">Edit Ad-Block Rules</string>
-    <string name="settings_adblock_edit_rules_desc">Customize blocked hosts, URL patterns, and cosmetic CSS rules (JSON).</string>
     <string name="settings_section_downloads">Downloads &amp; Updates</string>
     <string name="settings_request_delay">Request Delay</string>
     <string name="settings_request_delay_value">%1$.1f s between chapters</string>
@@ -245,7 +235,8 @@
     <string name="notif_channel_updates_name">Library Updates</string>
     <string name="notif_channel_updates_desc">Notifications for new chapters and update security checks</string>
     <string name="notif_downloading_title">Downloading %1$s</string>
-    <string name="notif_downloading_text">Chapter %1$d of %2$d · %3$s</string>
+    <string name="notif_downloading_text">%1$d / %2$d chapters · %3$s</string>
+    <string name="notif_preparing_text">Preparing download…</string>
     <string name="notif_building_text">Building EPUB…</string>
     <string name="notif_fetching_list_text">Reading chapter list…</string>
     <string name="notif_captcha_title">Security check needed</string>

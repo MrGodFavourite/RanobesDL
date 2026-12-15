@@ -58,10 +58,6 @@ class SettingsViewModel(
         viewModelScope.launch { settingsRepository.setSaveFolder(uri, label) }
     }
 
-    fun setAdBlockEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.setAdBlockEnabled(enabled) }
-    }
-
     fun setDailyUpdateCheckEnabled(context: Context, enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setDailyUpdateCheckEnabled(enabled)

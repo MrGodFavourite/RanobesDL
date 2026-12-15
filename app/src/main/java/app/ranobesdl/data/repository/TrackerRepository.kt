@@ -11,7 +11,6 @@ import app.ranobesdl.core.network.ChallengeException
 import app.ranobesdl.core.network.ListPageChapter
 import app.ranobesdl.core.network.NovelInfo
 import app.ranobesdl.core.network.RanobesClient
-import app.ranobesdl.core.network.RanobesParser
 import app.ranobesdl.core.network.RanobesUrlClassifier
 import app.ranobesdl.core.network.RateLimitException
 import app.ranobesdl.data.db.NovelEpubEntity
@@ -121,26 +120,56 @@ class TrackerRepository(
     }
 
     /**
-     * Reconciles a chronological remote chapter list against Room by canonical URL so
-     * site renumbering or inserted prologues never overwrite read/downloaded/failed flags.
+     * Reconciles a complete chronological remote chapter list (1..N) against Room by canonical URL.
+     * Delegates to [reconcileChapterRange].
      */
     suspend fun reconcileChapterList(
         novelId: Long,
         novelTitle: String,
         chronologicalChapters: List<ListPageChapter>,
         markNewlyDiscovered: Boolean,
+    ): Int = reconcileChapterRange(
+        novelId = novelId,
+        novelTitle = novelTitle,
+        numberedChapters = chronologicalChapters.mapIndexed { idx, ch -> (idx + 1) to ch },
+        totalChaptersOnSite = chronologicalChapters.size,
+        markNewlyDiscovered = markNewlyDiscovered,
+    )
+
+    /**
+     * Reconciles a partial (or full) set of remote chapters carrying their exact 1-based absolute
+     * chapter numbers against Room by canonical URL.
+     *
+     * Because `tracked_chapters` is uniquely keyed by `(novelId, chapterUrl)`, saving individual
+     * list pages incrementally never damages existing downloaded/read/failed flags or other
+     * previously persisted pages, and cleanly updates chapter numbers if the site shifts rows.
+     */
+    suspend fun reconcileChapterRange(
+        novelId: Long,
+        novelTitle: String,
+        numberedChapters: List<Pair<Int, ListPageChapter>>,
+        totalChaptersOnSite: Int,
+        markNewlyDiscovered: Boolean,
     ): Int = withContext(Dispatchers.IO) {
-        if (chronologicalChapters.isEmpty()) return@withContext 0
+        if (numberedChapters.isEmpty()) return@withContext 0
         val existingList = trackerDao.getChapters(novelId)
         val existingByUrl = existingList.associateBy { RanobesUrlClassifier.canonicalize(it.chapterUrl) }
         val hadExistingChapters = existingList.isNotEmpty()
         val cachedKeys = chapterCache.listCachedKeys(novelTitle)
         var newlyAddedCount = 0
+        val now = System.currentTimeMillis()
 
-        val toUpsert = chronologicalChapters.mapIndexed { idx, remote ->
+        // Deduplicate by canonical URL within this batch so last/exact assignment wins cleanly
+        val deduped = LinkedHashMap<String, Pair<Int, ListPageChapter>>()
+        for ((number, remote) in numberedChapters) {
+            if (number < 1) continue
             val canonicalUrl = RanobesUrlClassifier.canonicalize(remote.url)
+            deduped[canonicalUrl] = number to remote
+        }
+
+        val toUpsert = deduped.map { (canonicalUrl, pair) ->
+            val (number, remote) = pair
             val existing = existingByUrl[canonicalUrl]
-            val number = idx + 1
             val isCachedOnDisk = chapterCache.cacheKey(remote.url) in cachedKeys ||
                 chapterCache.cacheKey(canonicalUrl) in cachedKeys
 
@@ -149,6 +178,7 @@ class TrackerRepository(
                     chapterNumber = number,
                     title = remote.title.ifBlank { existing.title },
                     isDownloaded = existing.isDownloaded || isCachedOnDisk,
+                    downloadedAt = existing.downloadedAt ?: if (isCachedOnDisk) now else null,
                 )
             } else {
                 val isNew = markNewlyDiscovered && hadExistingChapters && !isCachedOnDisk
@@ -162,23 +192,26 @@ class TrackerRepository(
                     isRead = false,
                     isFailed = false,
                     isNew = isNew,
-                    downloadedAt = if (isCachedOnDisk) System.currentTimeMillis() else null,
+                    downloadedAt = if (isCachedOnDisk) now else null,
                 )
             }
         }
 
-        trackerDao.upsertChapters(toUpsert)
+        if (toUpsert.isNotEmpty()) {
+            trackerDao.upsertChapters(toUpsert)
+        }
 
         val novel = trackerDao.getNovelById(novelId)
         if (novel != null) {
-            val newTotal = chronologicalChapters.size
-            val totalNewFlags = toUpsert.count { it.isNew }
+            val maxChapterNum = deduped.values.maxOfOrNull { it.first } ?: 0
+            val effectiveTotal = maxOf(totalChaptersOnSite, maxChapterNum, novel.totalChaptersOnSite)
+            val totalNewFlags = trackerDao.getChapters(novelId).count { it.isNew }
             trackerDao.updateNovel(
                 novel.copy(
-                    totalChaptersOnSite = maxOf(newTotal, novel.totalChaptersOnSite),
+                    totalChaptersOnSite = effectiveTotal,
                     newChaptersCount = totalNewFlags,
-                    lastCheckedAt = System.currentTimeMillis(),
-                    updatedAt = System.currentTimeMillis(),
+                    lastCheckedAt = now,
+                    updatedAt = now,
                 )
             )
         }
@@ -342,6 +375,7 @@ class TrackerRepository(
 
     /**
      * Checks one novel for new chapters using page 1 of its chapter list (respecting rate limits).
+     * Reuses [NovelPreview.firstListPage] to avoid a duplicate network request.
      */
     suspend fun checkSingleNovelForUpdates(novel: TrackedNovelEntity): Int = withContext(Dispatchers.IO) {
         val preview = ranobesClient.fetchNovelPreview(novel.novelUrl)
@@ -349,51 +383,36 @@ class TrackerRepository(
         val remoteTotal = preview.totalChapters
         val delta = (remoteTotal - knownTotal).coerceAtLeast(0)
 
-        // Also reconcile page 1's newest chapters by URL if available
-        val listBase = preview.info.listUrl.trimEnd('/') + "/"
-        val listHtml = ranobesClient.get(listBase)
-        val page1 = RanobesParser.parseListPage(listHtml, listBase)
+        val page1 = preview.firstListPage
         if (page1 != null && page1.chapters.isNotEmpty()) {
-            val existingByUrl = trackerDao.getChapters(novel.id)
-                .associateBy { RanobesUrlClassifier.canonicalize(it.chapterUrl) }
-            val newestFirst = page1.chapters
-            val toUpsert = mutableListOf<TrackedChapterEntity>()
-            newestFirst.forEachIndexed { idxFromNewest, item ->
-                val canonical = RanobesUrlClassifier.canonicalize(item.url)
+            val numbered = page1.chapters.mapIndexed { idxFromNewest, item ->
                 val approxNum = (remoteTotal - idxFromNewest).coerceAtLeast(1)
-                val existing = existingByUrl[canonical]
-                if (existing == null) {
-                    toUpsert += TrackedChapterEntity(
-                        novelId = novel.id,
-                        chapterUrl = canonical,
-                        chapterNumber = approxNum,
-                        title = item.title.ifBlank { "Chapter $approxNum" },
-                        isDownloaded = chapterCache.hasChapter(novel.title, canonical),
-                        isNew = existingByUrl.isNotEmpty(),
-                    )
-                } else if (existing.title.isBlank() && item.title.isNotBlank()) {
-                    toUpsert += existing.copy(title = item.title)
-                }
+                approxNum to item
             }
-            if (toUpsert.isNotEmpty()) {
-                trackerDao.upsertChapters(toUpsert)
-            }
+            reconcileChapterRange(
+                novelId = novel.id,
+                novelTitle = preview.info.title.ifBlank { novel.title },
+                numberedChapters = numbered,
+                totalChaptersOnSite = remoteTotal,
+                markNewlyDiscovered = true,
+            )
         }
 
         val effectiveNew = maxOf(
             delta,
             trackerDao.getChapters(novel.id).count { it.isNew },
         )
+        val freshNovel = trackerDao.getNovelById(novel.id) ?: novel
         trackerDao.updateNovel(
-            novel.copy(
-                title = preview.info.title.ifBlank { novel.title },
-                author = preview.info.author.ifBlank { novel.author },
-                coverUrl = preview.info.coverUrl ?: novel.coverUrl,
-                listUrl = preview.info.listUrl.ifBlank { novel.listUrl },
-                totalChaptersOnSite = maxOf(remoteTotal, novel.totalChaptersOnSite),
+            freshNovel.copy(
+                title = preview.info.title.ifBlank { freshNovel.title },
+                author = preview.info.author.ifBlank { freshNovel.author },
+                coverUrl = preview.info.coverUrl ?: freshNovel.coverUrl,
+                listUrl = preview.info.listUrl.ifBlank { freshNovel.listUrl },
+                totalChaptersOnSite = maxOf(remoteTotal, freshNovel.totalChaptersOnSite),
                 newChaptersCount = effectiveNew,
                 lastCheckedAt = System.currentTimeMillis(),
-                updatedAt = if (delta > 0) System.currentTimeMillis() else novel.updatedAt,
+                updatedAt = if (delta > 0) System.currentTimeMillis() else freshNovel.updatedAt,
             )
         )
         delta

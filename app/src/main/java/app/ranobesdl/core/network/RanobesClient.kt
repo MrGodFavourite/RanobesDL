@@ -12,6 +12,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
@@ -49,7 +50,7 @@ class RanobesClient(
     private val context: Context,
     val userAgent: String = UserAgentProvider.get(context),
 ) {
-    private val http = OkHttpClient.Builder()
+    val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(WebViewCookieJar())
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -77,7 +78,7 @@ class RanobesClient(
     fun get(url: String): String {
         if (!isOnline()) throw NoInternetException()
         try {
-            http.newCall(Request.Builder().url(url).build()).execute().use { r ->
+            okHttpClient.newCall(Request.Builder().url(url).build()).execute().use { r ->
                 val body = r.body?.string().orEmpty()
                 if (RanobesParser.isChallenge(body) || r.code == 403) throw ChallengeException(url)
                 if (r.code == 429 || r.code == 503) throw RateLimitException(url)
@@ -97,7 +98,7 @@ class RanobesClient(
         val req = Request.Builder().url(url).apply {
             if (!referer.isNullOrBlank()) header("Referer", referer)
         }.build()
-        http.newCall(req).execute().use { r ->
+        okHttpClient.newCall(req).execute().use { r ->
             if (!r.isSuccessful) return null
             val data = r.body?.bytes() ?: return null
             val contentType = r.header("Content-Type").orEmpty().lowercase()
@@ -115,20 +116,114 @@ class RanobesClient(
         null
     }
 
-    /** Loads novel metadata and page 1 of the chapter list for fast Home preview & update checks. */
+    /**
+     * Fetches a native catalog page for home (`/novels/`), a genre (`/tags/genre/<slug>/`),
+     * or search (`/f/l.title=<query>/sort=news_read/order=desc/`).
+     * Combines [sitePagesPerLoad] consecutive Ranobes pages to fill the grid smoothly.
+     */
+    fun fetchCatalogPage(
+        appPage: Int,
+        genreSlug: String? = null,
+        searchQuery: String? = null,
+        sitePagesPerLoad: Int = 2,
+    ): CatalogPageResult {
+        val base = when {
+            !searchQuery.isNullOrBlank() -> {
+                val encoded = URLEncoder.encode(searchQuery.trim(), "UTF-8").replace("+", "%20")
+                "$MAIN_URL/f/l.title=$encoded/sort=news_read/order=desc/"
+            }
+            !genreSlug.isNullOrBlank() -> "$MAIN_URL/tags/genre/$genreSlug/"
+            else -> "$MAIN_URL/novels/"
+        }
+        val firstSitePage = (appPage.coerceAtLeast(1) - 1) * sitePagesPerLoad + 1
+        val found = LinkedHashMap<String, CatalogNovelCard>()
+        var hitEnd = false
+
+        for (sitePage in firstSitePage until firstSitePage + sitePagesPerLoad) {
+            val pageUrl = if (sitePage <= 1) base else "${base}page/$sitePage/"
+            val html = try {
+                get(pageUrl)
+            } catch (e: ChallengeException) {
+                throw e
+            } catch (e: NoInternetException) {
+                throw e
+            } catch (e: Exception) {
+                if (sitePage == firstSitePage) throw e
+                hitEnd = true
+                break
+            }
+            val cards = RanobesParser.parseCatalogPage(html, pageUrl)
+            val before = found.size
+            cards.forEach { found.putIfAbsent(RanobesUrlClassifier.canonicalize(it.url), it) }
+            if (cards.isEmpty() || found.size == before) {
+                hitEnd = true
+                break
+            }
+        }
+        return CatalogPageResult(
+            novels = found.values.toList(),
+            hasMore = !hitEnd && found.isNotEmpty(),
+        )
+    }
+
+    /** Fetches and parses a single chapter list page (1 = newest). */
+    fun fetchListPage(listUrl: String, page: Int): ListPageResult {
+        val base = listUrl.trimEnd('/')
+        val pageUrl = if (page <= 1) "$base/" else "$base/page/$page/"
+        val html = get(pageUrl)
+        return RanobesParser.parseListPage(html, pageUrl)
+            ?: throw IOException("Chapter list page $page not readable")
+    }
+
+    /** Loads novel metadata and page 1 of the chapter list for fast preview, native novel page, and update checks. */
     fun fetchNovelPreview(novelUrl: String): NovelPreview {
         val html = get(novelUrl)
         val info = RanobesParser.parseNovel(novelUrl, html)
         val listBase = info.listUrl.trimEnd('/') + "/"
-        val listHtml = get(listBase)
-        val page1 = RanobesParser.parseListPage(listHtml, listBase)
-            ?: throw IOException("Chapter list not readable")
-        val estimatedTotal = page1.totalChaptersHint
-            ?: (page1.links.size * page1.pagesCount).coerceAtLeast(page1.links.size)
-        return NovelPreview(
-            info = info,
-            totalChapters = estimatedTotal,
-            listPagesCount = page1.pagesCount,
-        )
+        val page1 = try {
+            val listHtml = get(listBase)
+            RanobesParser.parseListPage(listHtml, listBase)
+        } catch (e: ChallengeException) {
+            throw e
+        } catch (e: NoInternetException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+
+        if (page1 != null) {
+            val estimatedTotal = page1.totalChaptersHint
+                ?: (page1.links.size * page1.pagesCount).coerceAtLeast(page1.links.size)
+            return NovelPreview(
+                info = info,
+                totalChapters = estimatedTotal,
+                listPagesCount = page1.pagesCount,
+                firstListPage = page1,
+            )
+        }
+
+        // Fallback for short novels when list page wasn't readable but inline chapters exist
+        if (info.inlineChapters.isNotEmpty()) {
+            val total = maxOf(info.novelPageTotalChapters, info.inlineChapters.size)
+            val syntheticPage = ListPageResult(
+                links = info.inlineChapters.asReversed().map { it.url },
+                pagesCount = 1,
+                totalChaptersHint = total,
+                limit = ChapterListLayout.DEFAULT_LIMIT,
+                chapters = info.inlineChapters.asReversed(),
+            )
+            return NovelPreview(
+                info = info,
+                totalChapters = total,
+                listPagesCount = 1,
+                firstListPage = syntheticPage,
+            )
+        }
+
+        throw IOException("Chapter list not readable")
+    }
+
+    companion object {
+        const val MAIN_URL = "https://ranobes.net"
     }
 }

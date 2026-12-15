@@ -1,7 +1,6 @@
 package app.ranobesdl
 
 import android.app.Application
-import app.ranobesdl.core.adblock.AdBlockEngine
 import app.ranobesdl.core.epub.ChapterCache
 import app.ranobesdl.core.epub.EpubReader
 import app.ranobesdl.core.epub.EpubStorage
@@ -13,11 +12,16 @@ import app.ranobesdl.data.repository.ReaderRepository
 import app.ranobesdl.data.repository.TrackerRepository
 import app.ranobesdl.service.DownloadNotifications
 import app.ranobesdl.service.UpdateCheckWorker
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.io.File
 
 class AppContainer(context: Application) {
     val database = AppDatabase.build(context)
@@ -29,7 +33,6 @@ class AppContainer(context: Application) {
     val epubStorage = EpubStorage(context)
     val epubReader = EpubReader(context)
     val ranobesClient = RanobesClient(context)
-    val adBlockEngine = AdBlockEngine.loadFromStorage(context)
 
     val downloadRepository = DownloadRepository(
         context = context,
@@ -57,7 +60,7 @@ class AppContainer(context: Application) {
     )
 }
 
-class RanobesApp : Application() {
+class RanobesApp : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
@@ -72,12 +75,24 @@ class RanobesApp : Application() {
         appScope.launch {
             container.downloadDao.recoverInterruptedJobs(interruptedMsg)
             val settings = container.settingsRepository.settingsFlow.first()
-            container.adBlockEngine.enabled = settings.adBlockEnabled
             UpdateCheckWorker.syncSchedule(this@RanobesApp, settings.dailyUpdateCheckEnabled)
-            // Keep ad-block toggle synchronized live
-            container.settingsRepository.settingsFlow.collect { updated ->
-                container.adBlockEngine.enabled = updated.adBlockEnabled
-            }
         }
     }
+
+    override fun newImageLoader(): ImageLoader =
+        ImageLoader.Builder(this)
+            .okHttpClient { container.ranobesClient.okHttpClient }
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.25)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(cacheDir, "cover_cache"))
+                    .maxSizeBytes(100L * 1024L * 1024L)
+                    .build()
+            }
+            .crossfade(true)
+            .build()
 }

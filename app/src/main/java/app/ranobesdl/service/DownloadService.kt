@@ -16,6 +16,7 @@ import app.ranobesdl.core.network.CaptchaCancelled
 import app.ranobesdl.core.network.ChallengeException
 import app.ranobesdl.core.network.ChapterContent
 import app.ranobesdl.core.network.EmbeddedImage
+import app.ranobesdl.core.network.LazyChapterListResolver
 import app.ranobesdl.core.network.ListPageChapter
 import app.ranobesdl.core.network.NoInternetException
 import app.ranobesdl.core.network.NovelInfo
@@ -75,7 +76,7 @@ class DownloadService : Service() {
                 startForegroundSafe(
                     jobId = activeJobId.coerceAtLeast(1L),
                     title = getString(R.string.app_name),
-                    text = getString(R.string.notif_fetching_list_text),
+                    text = getString(R.string.notif_preparing_text),
                     progress = 0,
                     max = 0,
                     indeterminate = true,
@@ -141,24 +142,6 @@ class DownloadService : Service() {
 
         try {
             storage.checkStorageSpace()
-            dao.updateStatus(jobId, DownloadStatus.FETCHING_LIST)
-            updateForegroundNotification(
-                jobId = jobId,
-                title = initialJob.title,
-                text = getString(R.string.notif_fetching_list_text),
-                progress = 0,
-                max = 0,
-                indeterminate = true,
-            )
-
-            // 1. Fetch chronological chapter list and reconcile into the Novel Tracker by URL
-            val remoteChapters = fetchAllChapters(
-                jobId = jobId,
-                novelTitle = initialJob.title,
-                listUrl = initialJob.listUrl,
-                delayMs = settings.requestDelayMs,
-            )
-            if (remoteChapters.isEmpty()) throw IOException(getString(R.string.error_no_chapters))
 
             val novelInfo = NovelInfo(
                 url = initialJob.novelUrl,
@@ -169,34 +152,98 @@ class DownloadService : Service() {
             )
             val trackedNovel = tracker.ensureTrackedNovel(
                 info = novelInfo,
-                totalChapters = remoteChapters.size,
-            )
-            tracker.reconcileChapterList(
-                novelId = trackedNovel.id,
-                novelTitle = initialJob.title,
-                chronologicalChapters = remoteChapters,
-                markNewlyDiscovered = false,
+                totalChapters = initialJob.totalRemoteChapters,
             )
 
-            val explicitTargets = initialJob.targetChapterNumbersCsv
+            // Reuse any chapter URLs already persisted in Room from earlier runs or partial fetches.
+            val savedChapters = tracker.getChapters(trackedNovel.id)
+            val savedByNumber = HashMap<Int, ListPageChapter>(savedChapters.size)
+            for (ch in savedChapters) {
+                if (ch.chapterNumber >= 1 && ch.chapterUrl.startsWith("http")) {
+                    savedByNumber[ch.chapterNumber] = ListPageChapter(
+                        url = ch.chapterUrl,
+                        title = ch.title,
+                    )
+                }
+            }
+
+            val baseListUrl = initialJob.listUrl.trimEnd('/')
+            var currentStage = DownloadStatus.FETCHING_LIST
+
+            val resolver = LazyChapterListResolver(
+                fetchPage = { page ->
+                    val pageUrl = if (page <= 1) "$baseListUrl/" else "$baseListUrl/page/$page/"
+                    val html = fetchWithRetry(
+                        jobId = jobId,
+                        novelTitle = initialJob.title,
+                        url = pageUrl,
+                        delayMs = settings.requestDelayMs,
+                        restoreStatus = currentStage,
+                    )
+                    RanobesParser.parseListPage(html, pageUrl)
+                        ?: throw IOException("List page $page not readable")
+                },
+                onPageParsed = { _, numberedChapters, totalChapters ->
+                    // Persist every list page to Room immediately so cancel/resume never loses it.
+                    tracker.reconcileChapterRange(
+                        novelId = trackedNovel.id,
+                        novelTitle = initialJob.title,
+                        numberedChapters = numberedChapters,
+                        totalChaptersOnSite = totalChapters,
+                        markNewlyDiscovered = false,
+                    )
+                },
+                initialKnownChapters = savedByNumber,
+            )
+
+            // Determine requested target chapters before fetching any list pages.
+            val requestedExplicit = initialJob.targetChapterNumbersCsv
                 ?.split(",")
                 ?.mapNotNull { it.trim().toIntOrNull() }
-                ?.filter { it in 1..remoteChapters.size }
+                ?.filter { it >= 1 }
                 ?.distinct()
                 ?.sorted()
                 ?.takeIf { it.isNotEmpty() }
 
-            val targetNumbers: List<Int> = explicitTargets ?: run {
+            val initialTargets: List<Int> = requestedExplicit ?: run {
                 val from = initialJob.fromChapter.coerceAtLeast(1)
-                val last = initialJob.toChapter.coerceAtMost(remoteChapters.size).coerceAtLeast(from)
-                (from..last).toList()
+                val to = initialJob.toChapter.coerceAtLeast(from)
+                (from..to).toList()
             }
+
+            // Only fetch list page 1 upfront if at least one requested chapter is missing from Room.
+            val allAlreadyKnown = initialTargets.all { it in savedByNumber }
+            val remoteTotal = if (allAlreadyKnown && initialJob.totalRemoteChapters >= initialTargets.last()) {
+                maxOf(initialJob.totalRemoteChapters, trackedNovel.totalChaptersOnSite, initialTargets.last())
+            } else {
+                val checkingText = getString(R.string.notif_fetching_list_text)
+                dao.updateStatus(jobId, DownloadStatus.FETCHING_LIST, detail = checkingText)
+                updateForegroundNotification(
+                    jobId = jobId,
+                    title = initialJob.title,
+                    text = checkingText,
+                    progress = 0,
+                    max = 0,
+                    indeterminate = true,
+                )
+                val header = resolver.initialize(fallbackTotal = initialJob.totalRemoteChapters)
+                if (header.totalChapters <= 0) {
+                    throw IOException(getString(R.string.error_no_chapters))
+                }
+                header.totalChapters
+            }
+
+            val targetNumbers: List<Int> = initialTargets
+                .filter { it in 1..remoteTotal }
+                .ifEmpty { throw IOException(getString(R.string.error_no_chapters)) }
+
             val from = targetNumbers.first()
             val last = targetNumbers.last()
             val totalCount = targetNumbers.size
 
+            currentStage = DownloadStatus.DOWNLOADING
             dao.clearSkippedForJob(jobId)
-            dao.updateStatus(jobId, DownloadStatus.DOWNLOADING)
+            dao.updateStatus(jobId, DownloadStatus.DOWNLOADING, detail = null)
             dao.updateProgress(jobId, done = 0, total = totalCount, skipped = 0, etaSeconds = null)
 
             val chapters = ArrayList<ChapterContent>(totalCount)
@@ -205,11 +252,12 @@ class DownloadService : Service() {
             var networkFetchedCount = 0
             var totalNetworkMs = 0L
 
-            // 2. Download chapters with cache resume, inline images, and tracker sync
+            // Resolve a chapter URL on demand (page by page) and download it immediately.
             targetNumbers.forEachIndexed { doneIndex, chapterNum ->
                 if (pauseRequestedForJobId == jobId || cancelRequestedForJobId == jobId) {
                     throw CancellationException()
                 }
+
                 val remaining = totalCount - doneIndex
                 val etaSec = if (networkFetchedCount > 0) {
                     ((totalNetworkMs / networkFetchedCount) * remaining) / 1000L
@@ -229,13 +277,27 @@ class DownloadService : Service() {
                 updateForegroundNotification(
                     jobId = jobId,
                     title = initialJob.title,
-                    text = getString(R.string.notif_downloading_text, doneIndex + 1, totalCount, etaLabel),
+                    text = getString(R.string.notif_downloading_text, doneIndex, totalCount, etaLabel),
                     progress = doneIndex,
                     max = totalCount,
                     indeterminate = false,
                 )
 
-                val remoteItem = remoteChapters[chapterNum - 1]
+                val remoteItem = resolver.resolveChapter(chapterNum)
+                if (remoteItem == null) {
+                    skippedCount++
+                    val reason = "Chapter $chapterNum not found in chapter list"
+                    dao.insertSkipped(
+                        SkippedChapterEntity(
+                            jobId = jobId,
+                            chapterNumber = chapterNum,
+                            chapterUrl = initialJob.listUrl,
+                            reason = reason,
+                        )
+                    )
+                    return@forEachIndexed
+                }
+
                 val chapterUrl = remoteItem.url
                 val cached = cache.readChapter(initialJob.title, chapterUrl, chapterNum)
                 val chapter = if (cached != null) {
@@ -249,7 +311,13 @@ class DownloadService : Service() {
                 } else {
                     val startMs = System.currentTimeMillis()
                     val html = try {
-                        fetchWithRetry(jobId, initialJob.title, chapterUrl, settings.requestDelayMs)
+                        fetchWithRetry(
+                            jobId = jobId,
+                            novelTitle = initialJob.title,
+                            url = chapterUrl,
+                            delayMs = settings.requestDelayMs,
+                            restoreStatus = DownloadStatus.DOWNLOADING,
+                        )
                     } catch (e: IOException) {
                         if (e is NoInternetException || e is CaptchaCancelled || e is StorageFullException) {
                             throw e
@@ -321,22 +389,24 @@ class DownloadService : Service() {
                 throw IOException(getString(R.string.error_no_chapters))
             }
 
-            // 3. Build EPUB & save to MediaStore Downloads or SAF folder
-            dao.updateStatus(jobId, DownloadStatus.BUILDING_EPUB)
+            // Build EPUB & save to MediaStore Downloads or SAF folder
+            val buildingText = getString(R.string.notif_building_text)
+            dao.updateStatus(jobId, DownloadStatus.BUILDING_EPUB, detail = buildingText)
             dao.updateProgress(jobId, done = totalCount, total = totalCount, skipped = skippedCount, etaSeconds = 0L)
             updateForegroundNotification(
                 jobId = jobId,
                 title = initialJob.title,
-                text = getString(R.string.notif_building_text),
+                text = buildingText,
                 progress = totalCount,
                 max = totalCount,
                 indeterminate = true,
             )
 
+            val finalRemoteTotal = maxOf(remoteTotal, resolver.currentTotalChapters())
             val coverPair = initialJob.coverUrl?.let { client.bytes(it, referer = initialJob.novelUrl) }
             val localCoverPath = coverPair?.let { cache.saveCoverLocally(initialJob.title, it.first, it.second) }
             if (localCoverPath != null) {
-                tracker.ensureTrackedNovel(novelInfo, remoteChapters.size, localCoverPath)
+                tracker.ensureTrackedNovel(novelInfo, finalRemoteTotal, localCoverPath)
             }
 
             val suggestedName = "${EpubBuilder.slug(initialJob.title)}_${from}-${last}.epub"
@@ -354,10 +424,12 @@ class DownloadService : Service() {
             }
 
             val completedJob = (dao.getById(jobId) ?: initialJob).copy(
+                totalRemoteChapters = finalRemoteTotal,
                 completedChapters = totalCount,
                 totalToDownload = totalCount,
                 skippedCount = skippedCount,
                 status = DownloadStatus.COMPLETED,
+                statusDetail = null,
                 errorMessage = null,
                 captchaUrl = null,
                 etaSeconds = null,
@@ -388,7 +460,7 @@ class DownloadService : Service() {
                     localCoverPath = localCoverPath,
                     fromChapter = from,
                     toChapter = last,
-                    totalChaptersOnSite = remoteChapters.size,
+                    totalChaptersOnSite = finalRemoteTotal,
                     fileUri = saved.uri,
                     fileName = saved.displayName,
                     fileSizeBytes = saved.sizeBytes,
@@ -403,59 +475,24 @@ class DownloadService : Service() {
                 pauseRequestedForJobId == jobId -> DownloadStatus.PAUSED
                 else -> DownloadStatus.PAUSED
             }
-            dao.updateStatus(jobId, targetStatus)
+            dao.updateStatus(jobId, targetStatus, detail = null)
             DownloadNotifications.clearJobAlert(this, jobId)
         } catch (e: CaptchaCancelled) {
-            dao.updateStatus(jobId, DownloadStatus.PAUSED, error = getString(R.string.error_captcha_cancelled))
+            dao.updateStatus(jobId, DownloadStatus.PAUSED, detail = null, error = getString(R.string.error_captcha_cancelled))
             DownloadNotifications.clearJobAlert(this, jobId)
         } catch (e: NoInternetException) {
             val msg = getString(R.string.error_no_internet)
-            dao.updateStatus(jobId, DownloadStatus.FAILED, error = msg)
+            dao.updateStatus(jobId, DownloadStatus.FAILED, detail = null, error = msg)
             DownloadNotifications.postFailed(this, jobId, initialJob.title, msg)
         } catch (e: StorageFullException) {
             val msg = getString(R.string.error_storage_full)
-            dao.updateStatus(jobId, DownloadStatus.FAILED, error = msg)
+            dao.updateStatus(jobId, DownloadStatus.FAILED, detail = null, error = msg)
             DownloadNotifications.postFailed(this, jobId, initialJob.title, msg)
         } catch (e: Exception) {
             val msg = e.message ?: getString(R.string.error_generic, "Unknown error")
-            dao.updateStatus(jobId, DownloadStatus.FAILED, error = msg)
+            dao.updateStatus(jobId, DownloadStatus.FAILED, detail = null, error = msg)
             DownloadNotifications.postFailed(this, jobId, initialJob.title, msg)
         }
-    }
-
-    private suspend fun fetchAllChapters(
-        jobId: Long,
-        novelTitle: String,
-        listUrl: String,
-        delayMs: Long,
-    ): List<ListPageChapter> {
-        val base = listUrl.trimEnd('/')
-        val firstHtml = fetchWithRetry(jobId, novelTitle, "$base/", delayMs)
-        val firstPage = RanobesParser.parseListPage(firstHtml, "$base/")
-            ?: throw IOException("Chapter list not readable")
-
-        val perPage = mutableListOf(firstPage.chapters)
-        for (p in 2..firstPage.pagesCount) {
-            if (pauseRequestedForJobId == jobId || cancelRequestedForJobId == jobId) {
-                throw CancellationException()
-            }
-            updateForegroundNotification(
-                jobId = jobId,
-                title = novelTitle,
-                text = "${getString(R.string.notif_fetching_list_text)} ($p/${firstPage.pagesCount})",
-                progress = p,
-                max = firstPage.pagesCount,
-                indeterminate = false,
-            )
-            val pageHtml = fetchWithRetry(jobId, novelTitle, "$base/page/$p/", delayMs)
-            val parsed = RanobesParser.parseListPage(pageHtml, "$base/page/$p/")
-                ?: throw IOException("List page $p not readable")
-            perPage += parsed.chapters
-        }
-
-        // Page 1 = newest chapters, last page = oldest; rows within each page are newest-first
-        val seen = HashSet<String>()
-        return perPage.asReversed().flatMap { it.asReversed() }.filter { seen.add(it.url) }
     }
 
     private suspend fun fetchWithRetry(
@@ -463,6 +500,7 @@ class DownloadService : Service() {
         novelTitle: String,
         url: String,
         delayMs: Long,
+        restoreStatus: DownloadStatus,
     ): String {
         val dao = container.downloadDao
         val client = container.ranobesClient
@@ -481,28 +519,47 @@ class DownloadService : Service() {
                 if (++captchaTries > 3) {
                     throw IOException("Still blocked after 3 security checks")
                 }
+                val captchaStatusText = getString(R.string.status_waiting_captcha)
                 dao.updateStatus(
                     id = jobId,
                     status = DownloadStatus.WAITING_CAPTCHA,
+                    detail = captchaStatusText,
                     captchaUrl = e.url,
+                )
+                updateForegroundNotification(
+                    jobId = jobId,
+                    title = novelTitle,
+                    text = captchaStatusText,
+                    progress = 0,
+                    max = 0,
+                    indeterminate = true,
                 )
                 DownloadNotifications.postCaptchaAlert(this, jobId, novelTitle, e.url)
                 val solved = DownloadCoordinator.awaitCaptcha(jobId)
                 DownloadNotifications.clearJobAlert(this, jobId)
                 if (!solved) throw CaptchaCancelled()
-                dao.updateStatus(jobId, DownloadStatus.DOWNLOADING, captchaUrl = null)
+                dao.updateStatus(jobId, restoreStatus, detail = null, captchaUrl = null)
             } catch (e: RateLimitException) {
                 if (++rateTries > 5) {
                     throw IOException(getString(R.string.error_rate_limited))
                 }
                 val waitSec = 15L * rateTries
+                val detail = getString(R.string.status_rate_limited_seconds, waitSec)
                 dao.updateStatus(
                     id = jobId,
                     status = DownloadStatus.RATE_LIMITED,
-                    detail = "${waitSec}s",
+                    detail = detail,
+                )
+                updateForegroundNotification(
+                    jobId = jobId,
+                    title = novelTitle,
+                    text = detail,
+                    progress = 0,
+                    max = 0,
+                    indeterminate = true,
                 )
                 delay(waitSec * 1000L)
-                dao.updateStatus(jobId, DownloadStatus.DOWNLOADING)
+                dao.updateStatus(jobId, restoreStatus, detail = null)
             }
         }
     }

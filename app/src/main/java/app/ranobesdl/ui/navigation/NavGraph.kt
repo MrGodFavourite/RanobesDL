@@ -4,7 +4,10 @@ import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Download
@@ -20,9 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -38,7 +39,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import app.ranobesdl.AppContainer
 import app.ranobesdl.R
-import app.ranobesdl.ui.browse.AdBlockRulesScreen
+import app.ranobesdl.ui.browse.BrowseNovelScreen
+import app.ranobesdl.ui.browse.BrowseNovelViewModel
 import app.ranobesdl.ui.browse.BrowseScreen
 import app.ranobesdl.ui.browse.BrowseViewModel
 import app.ranobesdl.ui.downloads.DownloadsScreen
@@ -63,9 +65,9 @@ enum class AppDestination(
     SETTINGS("settings", R.string.nav_settings, Icons.Rounded.Settings),
 }
 
+private const val ROUTE_BROWSE_NOVEL = "browse_novel?url={url}"
 private const val ROUTE_NOVEL_DETAIL = "novel_detail/{novelId}"
 private const val ROUTE_READER = "reader?novelId={novelId}&url={url}&title={title}&para={para}"
-private const val ROUTE_ADBLOCK_RULES = "adblock_rules"
 
 @Composable
 fun RanobesNavHost(
@@ -79,14 +81,11 @@ fun RanobesNavHost(
     val activeCount by container.downloadRepository.activeDownloadCountFlow
         .collectAsStateWithLifecycle(initialValue = 0)
 
-    var pendingBrowseUrl by remember { mutableStateOf<String?>(null) }
+    val browseGridState = rememberLazyGridState()
+    val browseListState = rememberLazyListState()
 
     val browseViewModel: BrowseViewModel = viewModel(
-        factory = BrowseViewModel.Factory(
-            settingsRepository = container.settingsRepository,
-            downloadRepository = container.downloadRepository,
-            ranobesClient = container.ranobesClient,
-        )
+        factory = BrowseViewModel.Factory(ranobesClient = container.ranobesClient)
     )
     val libraryViewModel: LibraryViewModel = viewModel(
         factory = LibraryViewModel.Factory(container.trackerRepository)
@@ -110,6 +109,13 @@ fun RanobesNavHost(
         }
     }
 
+    fun openBrowseNovel(url: String) {
+        val extracted = Regex("https?://\\S+").find(url)?.value?.trimEnd('.', ',', ')', ']') ?: url.trim()
+        if (extracted.isNotBlank()) {
+            navController.navigate("browse_novel?url=${Uri.encode(extracted)}")
+        }
+    }
+
     fun openReader(novelId: Long?, chapterUrl: String, title: String, startParagraph: Int = 0) {
         val encodedUrl = Uri.encode(chapterUrl)
         val encodedTitle = Uri.encode(title)
@@ -119,8 +125,7 @@ fun RanobesNavHost(
 
     LaunchedEffect(sharedUrl) {
         if (!sharedUrl.isNullOrBlank()) {
-            browseViewModel.onSharedUrlReceived(sharedUrl)
-            navigateTopLevel(AppDestination.BROWSE.route)
+            openBrowseNovel(sharedUrl)
             onSharedUrlConsumed()
         }
     }
@@ -138,6 +143,8 @@ fun RanobesNavHost(
     val showBottomBar = currentDestination?.route in topLevelRoutes
 
     Scaffold(
+        // Zero outer window insets so TopAppBar in each screen applies status-bar padding once
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (showBottomBar) {
                 NavigationBar {
@@ -173,14 +180,36 @@ fun RanobesNavHost(
             composable(AppDestination.BROWSE.route) {
                 BrowseScreen(
                     viewModel = browseViewModel,
-                    adBlockEngine = container.adBlockEngine,
-                    externalUrlToLoad = pendingBrowseUrl,
-                    onExternalUrlConsumed = { pendingBrowseUrl = null },
-                    onReadChapterHere = { chapterUrl, title ->
-                        openReader(novelId = null, chapterUrl = chapterUrl, title = title)
+                    onOpenNovel = { url -> openBrowseNovel(url) },
+                    gridState = browseGridState,
+                    listState = browseListState,
+                )
+            }
+
+            composable(
+                route = ROUTE_BROWSE_NOVEL,
+                arguments = listOf(navArgument("url") { type = NavType.StringType; defaultValue = "" }),
+            ) { entry ->
+                val novelUrl = entry.arguments?.getString("url").orEmpty()
+                val novelViewModel: BrowseNovelViewModel = viewModel(
+                    key = "browse_novel_$novelUrl",
+                    factory = BrowseNovelViewModel.Factory(
+                        initialUrl = novelUrl,
+                        ranobesClient = container.ranobesClient,
+                        downloadRepository = container.downloadRepository,
+                        trackerRepository = container.trackerRepository,
+                    ),
+                )
+                BrowseNovelScreen(
+                    viewModel = novelViewModel,
+                    onBack = { navController.popBackStack() },
+                    onOpenReader = { novelId, chapterUrl, title ->
+                        openReader(novelId = novelId, chapterUrl = chapterUrl, title = title)
+                    },
+                    onOpenLibraryNovel = { novelId ->
+                        navController.navigate("novel_detail/$novelId")
                     },
                     onNavigateToDownloads = { navigateTopLevel(AppDestination.DOWNLOADS.route) },
-                    onOpenAdBlockRules = { navController.navigate(ROUTE_ADBLOCK_RULES) },
                 )
             }
 
@@ -191,10 +220,7 @@ fun RanobesNavHost(
                         navController.navigate("novel_detail/$novelId")
                     },
                     onGoBrowse = { navigateTopLevel(AppDestination.BROWSE.route) },
-                    onOpenUrlInBrowse = { url ->
-                        pendingBrowseUrl = url
-                        navigateTopLevel(AppDestination.BROWSE.route)
-                    },
+                    onOpenUrlInBrowse = { url -> openBrowseNovel(url) },
                 )
             }
 
@@ -208,7 +234,6 @@ fun RanobesNavHost(
             composable(AppDestination.SETTINGS.route) {
                 SettingsScreen(
                     viewModel = settingsViewModel,
-                    onOpenAdBlockRules = { navController.navigate(ROUTE_ADBLOCK_RULES) },
                 )
             }
 
@@ -232,10 +257,7 @@ fun RanobesNavHost(
                     onOpenReader = { nId, chUrl, nTitle, para ->
                         openReader(nId, chUrl, nTitle, para)
                     },
-                    onOpenInBrowse = { url ->
-                        pendingBrowseUrl = url
-                        navigateTopLevel(AppDestination.BROWSE.route)
-                    },
+                    onOpenInBrowse = { url -> openBrowseNovel(url) },
                     onNavigateToDownloads = { navigateTopLevel(AppDestination.DOWNLOADS.route) },
                 )
             }
@@ -266,13 +288,6 @@ fun RanobesNavHost(
                     fallbackNovelTitle = title,
                     startParagraphIndex = para,
                     startScrollOffset = 0,
-                    onBack = { navController.popBackStack() },
-                )
-            }
-
-            composable(ROUTE_ADBLOCK_RULES) {
-                AdBlockRulesScreen(
-                    adBlockEngine = container.adBlockEngine,
                     onBack = { navController.popBackStack() },
                 )
             }
