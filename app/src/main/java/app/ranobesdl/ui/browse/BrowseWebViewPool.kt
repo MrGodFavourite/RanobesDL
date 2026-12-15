@@ -61,9 +61,9 @@ class BrowseWebViewHolder(appContext: Context) {
                 userAgentString = UserAgentProvider.get(appCtx)
             }
 
-            CookieManager.getInstance().apply {
+            val wv = this; CookieManager.getInstance().apply {
                 setAcceptCookie(true)
-                setAcceptThirdPartyCookies(this@apply, true)
+                setAcceptThirdPartyCookies(wv, true)
             }
 
             addJavascriptInterface(
