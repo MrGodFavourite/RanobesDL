@@ -75,6 +75,72 @@ private val DarkColorScheme = darkColorScheme(
     onErrorContainer = OnErrorContainerDark,
 )
 
+private val RedOledColorScheme = darkColorScheme(
+    primary = RedOledPrimary,
+    onPrimary = RedOledOnPrimary,
+    primaryContainer = RedOledPrimaryContainer,
+    onPrimaryContainer = RedOledOnPrimaryContainer,
+    secondary = RedOledSecondary,
+    onSecondary = RedOledOnSecondary,
+    secondaryContainer = RedOledSecondaryContainer,
+    onSecondaryContainer = RedOledOnSecondaryContainer,
+    tertiary = RedOledTertiary,
+    onTertiary = RedOledOnTertiary,
+    tertiaryContainer = RedOledTertiaryContainer,
+    onTertiaryContainer = RedOledOnTertiaryContainer,
+    background = OledBlack,
+    onBackground = OledOnSurface,
+    surface = OledBlack,
+    onSurface = OledOnSurface,
+    surfaceVariant = OledSurfaceHigh,
+    onSurfaceVariant = OledOnSurfaceMuted,
+    surfaceTint = RedOledPrimary,
+    surfaceContainerLowest = OledBlack,
+    surfaceContainerLow = OledSurfaceLow,
+    surfaceContainer = OledSurface,
+    surfaceContainerHigh = OledSurfaceHigh,
+    surfaceContainerHighest = OledSurfaceHighest,
+    outline = RedOledOutline,
+    outlineVariant = RedOledOutlineVariant,
+    error = RedOledError,
+    onError = RedOledOnError,
+    errorContainer = RedOledErrorContainer,
+    onErrorContainer = RedOledOnErrorContainer,
+)
+
+private val PurpleOledColorScheme = darkColorScheme(
+    primary = PurpleOledPrimary,
+    onPrimary = PurpleOledOnPrimary,
+    primaryContainer = PurpleOledPrimaryContainer,
+    onPrimaryContainer = PurpleOledOnPrimaryContainer,
+    secondary = PurpleOledSecondary,
+    onSecondary = PurpleOledOnSecondary,
+    secondaryContainer = PurpleOledSecondaryContainer,
+    onSecondaryContainer = PurpleOledOnSecondaryContainer,
+    tertiary = PurpleOledTertiary,
+    onTertiary = PurpleOledOnTertiary,
+    tertiaryContainer = PurpleOledTertiaryContainer,
+    onTertiaryContainer = PurpleOledOnTertiaryContainer,
+    background = OledBlack,
+    onBackground = OledOnSurface,
+    surface = OledBlack,
+    onSurface = OledOnSurface,
+    surfaceVariant = OledSurfaceHigh,
+    onSurfaceVariant = OledOnSurfaceMuted,
+    surfaceTint = PurpleOledPrimary,
+    surfaceContainerLowest = OledBlack,
+    surfaceContainerLow = OledSurfaceLow,
+    surfaceContainer = OledSurface,
+    surfaceContainerHigh = OledSurfaceHigh,
+    surfaceContainerHighest = OledSurfaceHighest,
+    outline = PurpleOledOutline,
+    outlineVariant = PurpleOledOutlineVariant,
+    error = PurpleOledError,
+    onError = PurpleOledOnError,
+    errorContainer = PurpleOledErrorContainer,
+    onErrorContainer = PurpleOledOnErrorContainer,
+)
+
 @Composable
 fun RanobesDLTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -84,10 +150,13 @@ fun RanobesDLTheme(
     val darkTheme = when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
+        ThemeMode.DARK, ThemeMode.RED_OLED, ThemeMode.PURPLE_OLED -> true
     }
 
+    // Dynamic color is intentionally disabled for OLED themes so accent colors are never overridden.
     val colorScheme = when {
+        themeMode == ThemeMode.RED_OLED -> RedOledColorScheme
+        themeMode == ThemeMode.PURPLE_OLED -> PurpleOledColorScheme
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) {

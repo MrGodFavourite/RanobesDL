@@ -6,8 +6,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,7 +24,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -101,6 +102,8 @@ import app.ranobesdl.core.tts.TtsEngineHelper
 import app.ranobesdl.data.preferences.ReaderFont
 import app.ranobesdl.data.preferences.ReaderMode
 import app.ranobesdl.data.preferences.ReaderTheme
+import app.ranobesdl.data.preferences.ThemeMode
+import androidx.compose.material3.ColorScheme
 import app.ranobesdl.data.preferences.UserSettings
 import app.ranobesdl.service.TtsPlaybackState
 import app.ranobesdl.service.TtsSleepMode
@@ -117,31 +120,53 @@ private data class ReaderColors(
     val text: Color,
     val muted: Color,
     val highlight: Color,
+    val paragraphTint: Color,
     val barBg: Color,
 )
 
-private fun readerPalette(theme: ReaderTheme): ReaderColors = when (theme) {
-    ReaderTheme.LIGHT -> ReaderColors(
-        background = Color(0xFFFAF8F5),
-        text = Color(0xFF1A1B22),
-        muted = Color(0xFF60626E),
-        highlight = Color(0xFFE2E6FF),
-        barBg = Color(0xFFF2EFE9),
-    )
-    ReaderTheme.SEPIA -> ReaderColors(
-        background = Color(0xFFF4ECD8),
-        text = Color(0xFF3B2E1E),
-        muted = Color(0xFF75644E),
-        highlight = Color(0xFFE6D4AE),
-        barBg = Color(0xFFECE0C4),
-    )
-    ReaderTheme.DARK -> ReaderColors(
-        background = Color(0xFF0A0B0F),
-        text = Color(0xFFE8EAF0),
-        muted = Color(0xFF9498AA),
-        highlight = Color(0xFF242D5C),
-        barBg = Color(0xFF13151C),
-    )
+private fun readerPalette(
+    theme: ReaderTheme,
+    appThemeMode: ThemeMode,
+    colorScheme: ColorScheme,
+): ReaderColors {
+    val accent = colorScheme.primary
+    return when (theme) {
+        ReaderTheme.LIGHT -> ReaderColors(
+            background = Color(0xFFFAF8F5),
+            text = Color(0xFF1A1B22),
+            muted = Color(0xFF60626E),
+            highlight = accent.copy(alpha = 0.28f),
+            paragraphTint = accent.copy(alpha = 0.10f),
+            barBg = Color(0xFFF2EFE9),
+        )
+        ReaderTheme.SEPIA -> ReaderColors(
+            background = Color(0xFFF4ECD8),
+            text = Color(0xFF3B2E1E),
+            muted = Color(0xFF75644E),
+            highlight = accent.copy(alpha = 0.28f),
+            paragraphTint = accent.copy(alpha = 0.10f),
+            barBg = Color(0xFFECE0C4),
+        )
+        ReaderTheme.DARK -> if (appThemeMode.isOled) {
+            ReaderColors(
+                background = Color(0xFF000000),
+                text = Color(0xFFF5F5F7),
+                muted = Color(0xFFA8A8B3),
+                highlight = accent.copy(alpha = 0.36f),
+                paragraphTint = accent.copy(alpha = 0.14f),
+                barBg = Color(0xFF050505),
+            )
+        } else {
+            ReaderColors(
+                background = Color(0xFF0A0B0F),
+                text = Color(0xFFE8EAF0),
+                muted = Color(0xFF9498AA),
+                highlight = accent.copy(alpha = 0.34f),
+                paragraphTint = accent.copy(alpha = 0.13f),
+                barBg = Color(0xFF13151C),
+            )
+        }
+    }
 }
 
 private fun readerFontFamily(font: ReaderFont): FontFamily = when (font) {
@@ -159,6 +184,7 @@ fun ReaderScreen(
     fallbackNovelTitle: String,
     startParagraphIndex: Int,
     startScrollOffset: Int,
+    autoStartTts: Boolean = false,
     onBack: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -173,6 +199,7 @@ fun ReaderScreen(
     var showChapterListSheet by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var showTtsSheet by remember { mutableStateOf(false) }
+    var autoTtsTriggered by remember(chapterUrl) { mutableStateOf(false) }
 
     val bookmarkAddedMsg = stringResource(R.string.reader_bookmark_added)
 
@@ -194,7 +221,15 @@ fun ReaderScreen(
         )
     }
 
-    // If TTS auto-advances to the next chapter, keep the visual Reader synchronized
+    // Auto-start TTS when launched from Browse's "Listen" action
+    LaunchedEffect(autoStartTts, state.chapter) {
+        if (autoStartTts && !autoTtsTriggered && state.chapter != null) {
+            autoTtsTriggered = true
+            viewModel.startTtsFromCurrentPosition(context, blockIndex = startParagraphIndex)
+        }
+    }
+
+    // Keep the visual Reader synchronized when TTS auto-advances or skips chapters
     LaunchedEffect(ttsState.chapterUrl) {
         val currentUrl = state.chapter?.chapterUrl
         if (ttsState.isActive &&
@@ -211,7 +246,7 @@ fun ReaderScreen(
         }
     }
 
-    val palette = readerPalette(settings.readerTheme)
+    val palette = readerPalette(settings.readerTheme, settings.themeMode, MaterialTheme.colorScheme)
     val fontFamily = readerFontFamily(settings.readerFont)
 
     Box(
@@ -259,11 +294,10 @@ fun ReaderScreen(
             }
             state.chapter != null -> {
                 val chapter = state.chapter!!
-                val activeTtsBlock = if (ttsState.isActive && ttsState.chapterUrl == chapter.chapterUrl) {
-                    ttsState.currentBlockIndex
-                } else {
-                    -1
-                }
+                val isTtsOnThisChapter = ttsState.isActive && ttsState.chapterUrl == chapter.chapterUrl
+                val activeTtsBlock = if (isTtsOnThisChapter) ttsState.currentBlockIndex else -1
+                val activeSentenceStart = if (isTtsOnThisChapter) ttsState.currentSentenceStart else -1
+                val activeSentenceEnd = if (isTtsOnThisChapter) ttsState.currentSentenceEnd else -1
 
                 if (settings.readerMode == ReaderMode.SCROLL) {
                     ScrollReaderBody(
@@ -272,12 +306,15 @@ fun ReaderScreen(
                         initialIndex = state.initialParagraphIndex,
                         initialOffset = state.initialScrollOffset,
                         activeTtsBlockIndex = activeTtsBlock,
+                        activeSentenceStart = activeSentenceStart,
+                        activeSentenceEnd = activeSentenceEnd,
                         palette = palette,
                         fontFamily = fontFamily,
                         settings = settings,
                         hasPrev = chapter.prevChapterUrl != null,
                         hasNext = chapter.nextChapterUrl != null,
                         onToggleOverlays = { showOverlays = !showOverlays },
+                        onLongPressParagraph = { blockIdx -> viewModel.ttsJumpToBlock(context, blockIdx) },
                         onScrollSettled = viewModel::onScrollPositionChanged,
                         onPrevChapter = viewModel::goToPreviousChapter,
                         onNextChapter = viewModel::goToNextChapter,
@@ -287,10 +324,13 @@ fun ReaderScreen(
                         chapterTitle = chapter.title,
                         blocks = chapter.blocks,
                         activeTtsBlockIndex = activeTtsBlock,
+                        activeSentenceStart = activeSentenceStart,
+                        activeSentenceEnd = activeSentenceEnd,
                         palette = palette,
                         fontFamily = fontFamily,
                         settings = settings,
                         onToggleOverlays = { showOverlays = !showOverlays },
+                        onLongPressParagraph = { blockIdx -> viewModel.ttsJumpToBlock(context, blockIdx) },
                         onPageParagraphChanged = { idx -> viewModel.onScrollPositionChanged(idx, 0) },
                     )
                 }
@@ -399,9 +439,9 @@ fun ReaderScreen(
                     ttsState = ttsState,
                     barBg = palette.barBg,
                     contentColor = palette.text,
-                    onPrev = viewModel::ttsPreviousParagraph,
+                    onPrev = viewModel::ttsPreviousSentence,
                     onPlayPause = { viewModel.toggleTtsPlayPause(context) },
-                    onNext = viewModel::ttsNextParagraph,
+                    onNext = viewModel::ttsNextSentence,
                     onOpenSettings = { showTtsSheet = true },
                     onStop = viewModel::ttsStop,
                 )
@@ -451,7 +491,10 @@ fun ReaderScreen(
     }
 
     if (showAppearanceSheet) {
-        ModalBottomSheet(onDismissRequest = { showAppearanceSheet = false }) {
+        ModalBottomSheet(onDismissRequest = { showAppearanceSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
             ReaderAppearanceSheet(
                 settings = settings,
                 onThemeChange = viewModel::setTheme,
@@ -465,7 +508,10 @@ fun ReaderScreen(
     }
 
     if (showChapterListSheet && state.chapter != null) {
-        ModalBottomSheet(onDismissRequest = { showChapterListSheet = false }) {
+        ModalBottomSheet(onDismissRequest = { showChapterListSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
             val chapters = state.chapter!!.chaptersList
             Column(
                 modifier = Modifier
@@ -519,7 +565,10 @@ fun ReaderScreen(
     }
 
     if (showBookmarksSheet) {
-        ModalBottomSheet(onDismissRequest = { showBookmarksSheet = false }) {
+        ModalBottomSheet(onDismissRequest = { showBookmarksSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -589,11 +638,15 @@ fun ReaderScreen(
     }
 
     if (showTtsSheet) {
-        ModalBottomSheet(onDismissRequest = { showTtsSheet = false }) {
+        ModalBottomSheet(onDismissRequest = { showTtsSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
             TtsSettingsSheet(
                 ttsState = ttsState,
                 onSpeedChange = viewModel::ttsSetSpeed,
                 onPitchChange = viewModel::ttsSetPitch,
+                onSelectLanguage = viewModel::ttsSelectLanguage,
                 onSelectVoice = viewModel::ttsSelectVoice,
                 onSleepModeChange = viewModel::ttsSetSleepMode,
                 onAutoContinueChange = viewModel::ttsSetAutoContinue,
@@ -616,12 +669,15 @@ private fun ScrollReaderBody(
     initialIndex: Int,
     initialOffset: Int,
     activeTtsBlockIndex: Int,
+    activeSentenceStart: Int,
+    activeSentenceEnd: Int,
     palette: ReaderColors,
     fontFamily: FontFamily,
     settings: UserSettings,
     hasPrev: Boolean,
     hasNext: Boolean,
     onToggleOverlays: () -> Unit,
+    onLongPressParagraph: (Int) -> Unit,
     onScrollSettled: (paragraphIndex: Int, scrollOffset: Int) -> Unit,
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
@@ -631,7 +687,6 @@ private fun ScrollReaderBody(
         initialFirstVisibleItemScrollOffset = initialOffset.coerceAtLeast(0),
     )
 
-    // Save reading position calmly after scroll settles
     LaunchedEffect(listState) {
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .debounce(600L)
@@ -641,8 +696,8 @@ private fun ScrollReaderBody(
             }
     }
 
-    // Smart auto-scroll for TTS: only scrolls when the spoken paragraph moves off-screen
-    LaunchedEffect(activeTtsBlockIndex) {
+    // Smooth auto-scroll to keep the spoken sentence's paragraph comfortably visible
+    LaunchedEffect(activeTtsBlockIndex, activeSentenceStart) {
         if (activeTtsBlockIndex < 0) return@LaunchedEffect
         val targetItemIdx = activeTtsBlockIndex + 1
         val visible = listState.layoutInfo.visibleItemsInfo.map { it.index }
@@ -680,13 +735,18 @@ private fun ScrollReaderBody(
         }
 
         items(blocks, key = { it.index }) { block ->
+            val isBlockActive = block.index == activeTtsBlockIndex
             ReaderBlockView(
                 block = block,
-                isHighlighted = block.index == activeTtsBlockIndex,
+                isHighlighted = isBlockActive,
+                highlightStart = if (isBlockActive) activeSentenceStart else -1,
+                highlightEnd = if (isBlockActive) activeSentenceEnd else -1,
                 palette = palette,
                 fontFamily = fontFamily,
                 fontSizeSp = settings.readerFontSizeSp,
                 lineSpacing = settings.readerLineSpacing,
+                onTap = onToggleOverlays,
+                onLongPress = { onLongPressParagraph(block.index) },
             )
         }
 
@@ -723,13 +783,15 @@ private fun PagedReaderBody(
     chapterTitle: String,
     blocks: List<ReaderBlock>,
     activeTtsBlockIndex: Int,
+    activeSentenceStart: Int,
+    activeSentenceEnd: Int,
     palette: ReaderColors,
     fontFamily: FontFamily,
     settings: UserSettings,
     onToggleOverlays: () -> Unit,
+    onLongPressParagraph: (Int) -> Unit,
     onPageParagraphChanged: (Int) -> Unit,
 ) {
-    // Group blocks into comfortable pages based on character budget scaled by font size
     val charsPerPage = (1150 * (18f / settings.readerFontSizeSp.coerceAtLeast(13))).roundToInt().coerceIn(450, 1600)
     val pages = remember(blocks, charsPerPage) {
         val result = mutableListOf<List<ReaderBlock>>()
@@ -802,13 +864,18 @@ private fun PagedReaderBody(
                 )
             }
             pages[pageIndex].forEach { block ->
+                val isBlockActive = block.index == activeTtsBlockIndex
                 ReaderBlockView(
                     block = block,
-                    isHighlighted = block.index == activeTtsBlockIndex,
+                    isHighlighted = isBlockActive,
+                    highlightStart = if (isBlockActive) activeSentenceStart else -1,
+                    highlightEnd = if (isBlockActive) activeSentenceEnd else -1,
                     palette = palette,
                     fontFamily = fontFamily,
                     fontSizeSp = settings.readerFontSizeSp,
                     lineSpacing = settings.readerLineSpacing,
+                    onTap = onToggleOverlays,
+                    onLongPress = { onLongPressParagraph(block.index) },
                 )
             }
             Spacer(modifier = Modifier.weight(1f))
@@ -822,20 +889,28 @@ private fun PagedReaderBody(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ReaderBlockView(
     block: ReaderBlock,
     isHighlighted: Boolean,
+    highlightStart: Int,
+    highlightEnd: Int,
     palette: ReaderColors,
     fontFamily: FontFamily,
     fontSizeSp: Int,
     lineSpacing: Float,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit,
 ) {
     when (block) {
         is ReaderBlock.Paragraph -> {
-            val annotated = remember(block.runs) {
+            val annotated = remember(block.runs, isHighlighted, highlightStart, highlightEnd, palette.highlight) {
                 buildAnnotatedString {
+                    var totalLen = 0
+                    val rawCombined = StringBuilder()
                     block.runs.forEach { run ->
+                        rawCombined.append(run.text)
                         withStyle(
                             SpanStyle(
                                 fontWeight = if (run.bold) FontWeight.Bold else FontWeight.Normal,
@@ -843,6 +918,20 @@ private fun ReaderBlockView(
                             )
                         ) {
                             append(run.text)
+                        }
+                        totalLen += run.text.length
+                    }
+                    if (isHighlighted && highlightStart >= 0 && highlightEnd > highlightStart && totalLen > 0) {
+                        val rawStr = rawCombined.toString()
+                        val leadingSpaces = rawStr.length - rawStr.trimStart().length
+                        val spanStart = (highlightStart + leadingSpaces).coerceIn(0, totalLen)
+                        val spanEnd = (highlightEnd + leadingSpaces).coerceIn(spanStart, totalLen)
+                        if (spanEnd > spanStart) {
+                            addStyle(
+                                style = SpanStyle(background = palette.highlight),
+                                start = spanStart,
+                                end = spanEnd,
+                            )
                         }
                     }
                 }
@@ -856,7 +945,13 @@ private fun ReaderBlockView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (isHighlighted) palette.highlight else Color.Transparent)
+                    .background(if (isHighlighted) palette.paragraphTint else Color.Transparent)
+                    .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onTap,
+                        onLongClick = onLongPress,
+                    )
                     .padding(horizontal = if (isHighlighted) 8.dp else 0.dp, vertical = if (isHighlighted) 4.dp else 0.dp),
             )
         }
@@ -907,7 +1002,7 @@ private fun TtsMiniBar(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onPrev) {
-                    Icon(Icons.Rounded.SkipPrevious, contentDescription = stringResource(R.string.tts_prev_paragraph))
+                    Icon(Icons.Rounded.SkipPrevious, contentDescription = stringResource(R.string.tts_prev_sentence))
                 }
                 IconButton(onClick = onPlayPause) {
                     Icon(
@@ -918,7 +1013,7 @@ private fun TtsMiniBar(
                     )
                 }
                 IconButton(onClick = onNext) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = stringResource(R.string.tts_next_paragraph))
+                    Icon(Icons.Rounded.SkipNext, contentDescription = stringResource(R.string.tts_next_sentence))
                 }
             }
 
@@ -930,12 +1025,25 @@ private fun TtsMiniBar(
                     Text(String.format(Locale.US, "%.1fx", ttsState.speed))
                 }
                 if (ttsState.sleepMode != TtsSleepMode.OFF) {
-                    Icon(
-                        imageVector = Icons.Rounded.Timer,
-                        contentDescription = stringResource(R.string.tts_sleep_timer),
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.secondary,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Timer,
+                            contentDescription = stringResource(R.string.tts_sleep_timer),
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.secondary,
+                        )
+                        val mins = ttsState.sleepRemainingMinutes
+                        if (mins != null && mins > 0) {
+                            Text(
+                                text = "${mins}m",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                    }
                 }
                 IconButton(onClick = onOpenSettings) {
                     Icon(Icons.Rounded.Tune, contentDescription = stringResource(R.string.tts_settings))
@@ -968,7 +1076,6 @@ private fun ReaderAppearanceSheet(
     ) {
         Text(text = stringResource(R.string.reader_appearance), style = MaterialTheme.typography.titleLarge)
 
-        // Theme selector
         val themes = listOf(
             ReaderTheme.LIGHT to stringResource(R.string.reader_theme_light),
             ReaderTheme.SEPIA to stringResource(R.string.reader_theme_sepia),
@@ -985,7 +1092,6 @@ private fun ReaderAppearanceSheet(
             }
         }
 
-        // Scroll vs Page mode
         val modes = listOf(
             ReaderMode.SCROLL to stringResource(R.string.reader_mode_scroll),
             ReaderMode.PAGE to stringResource(R.string.reader_mode_page),
@@ -1001,7 +1107,6 @@ private fun ReaderAppearanceSheet(
             }
         }
 
-        // Font family
         val fonts = listOf(
             ReaderFont.SERIF to stringResource(R.string.reader_font_serif),
             ReaderFont.SANS to stringResource(R.string.reader_font_sans),
@@ -1018,7 +1123,6 @@ private fun ReaderAppearanceSheet(
             }
         }
 
-        // Font size
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(stringResource(R.string.reader_font_size), style = MaterialTheme.typography.titleSmall)
             Text("${settings.readerFontSizeSp} sp", style = MaterialTheme.typography.labelMedium)
@@ -1029,7 +1133,6 @@ private fun ReaderAppearanceSheet(
             valueRange = 13f..32f,
         )
 
-        // Line spacing
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(stringResource(R.string.reader_line_spacing), style = MaterialTheme.typography.titleSmall)
             Text(String.format(Locale.US, "%.1fx", settings.readerLineSpacing), style = MaterialTheme.typography.labelMedium)
@@ -1040,7 +1143,6 @@ private fun ReaderAppearanceSheet(
             valueRange = 1.2f..2.2f,
         )
 
-        // Margins
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(stringResource(R.string.reader_margins), style = MaterialTheme.typography.titleSmall)
             Text("${settings.readerMarginDp} dp", style = MaterialTheme.typography.labelMedium)
@@ -1058,12 +1160,17 @@ private fun TtsSettingsSheet(
     ttsState: TtsPlaybackState,
     onSpeedChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
+    onSelectLanguage: (String) -> Unit,
     onSelectVoice: (app.ranobesdl.service.TtsVoiceOption) -> Unit,
     onSleepModeChange: (TtsSleepMode) -> Unit,
     onAutoContinueChange: (Boolean) -> Unit,
     onInstallGoogleTts: () -> Unit,
     onInstallVoiceData: () -> Unit,
 ) {
+    var selectedLangFilter by remember(ttsState.selectedLanguageTag) {
+        mutableStateOf(ttsState.selectedLanguageTag)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1074,7 +1181,6 @@ private fun TtsSettingsSheet(
     ) {
         Text(text = stringResource(R.string.tts_settings), style = MaterialTheme.typography.titleLarge)
 
-        // Missing Google TTS or Voice Data guidance
         if (!ttsState.googleTtsInstalled || ttsState.voiceDataMissing) {
             Surface(
                 color = MaterialTheme.colorScheme.secondaryContainer,
@@ -1146,7 +1252,13 @@ private fun TtsSettingsSheet(
         }
 
         // Sleep timer
-        Text(stringResource(R.string.tts_sleep_timer), style = MaterialTheme.typography.titleSmall)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(stringResource(R.string.tts_sleep_timer), style = MaterialTheme.typography.titleSmall)
+            val remaining = ttsState.sleepRemainingMinutes
+            if (remaining != null && remaining > 0) {
+                Text("${remaining}m left", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(TtsSleepMode.entries) { mode ->
                 val label = when (mode) {
@@ -1165,9 +1277,39 @@ private fun TtsSettingsSheet(
             }
         }
 
-        // Voice & Language picker
-        if (ttsState.availableVoices.isNotEmpty()) {
+        // Language filter + Voice picker
+        if (ttsState.availableLanguages.isNotEmpty()) {
             Text(stringResource(R.string.tts_voice_language), style = MaterialTheme.typography.titleSmall)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item(key = "lang_all") {
+                    FilterChip(
+                        selected = selectedLangFilter == null,
+                        onClick = { selectedLangFilter = null },
+                        label = { Text(stringResource(R.string.status_filter_all)) },
+                    )
+                }
+                items(ttsState.availableLanguages, key = { it.first }) { (tag, label) ->
+                    FilterChip(
+                        selected = selectedLangFilter.equals(tag, ignoreCase = true),
+                        onClick = {
+                            selectedLangFilter = tag
+                            onSelectLanguage(tag)
+                        },
+                        label = { Text(label) },
+                    )
+                }
+            }
+        }
+
+        val filteredVoices = remember(ttsState.availableVoices, selectedLangFilter) {
+            if (selectedLangFilter.isNullOrBlank()) {
+                ttsState.availableVoices.take(60)
+            } else {
+                ttsState.availableVoices.filter { it.localeTag.equals(selectedLangFilter, ignoreCase = true) }
+            }
+        }
+
+        if (filteredVoices.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1175,7 +1317,7 @@ private fun TtsSettingsSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                ttsState.availableVoices.take(40).forEach { voice ->
+                filteredVoices.forEach { voice ->
                     val selected = voice.name == ttsState.selectedVoiceName
                     Surface(
                         color = if (selected) MaterialTheme.colorScheme.primaryContainer

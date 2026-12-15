@@ -4,6 +4,7 @@ import android.content.Context
 import app.ranobesdl.core.network.ChapterContent
 import app.ranobesdl.core.network.EmbeddedImage
 import app.ranobesdl.core.network.RanobesParser
+import app.ranobesdl.core.network.RanobesUrlClassifier
 import app.ranobesdl.core.network.StorageFullException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,7 +14,8 @@ import java.security.MessageDigest
 
 /**
  * Atomic SHA-1 URL-keyed chapter & image cache stored in app-private storage.
- * Backward-compatible with legacy v1 `.txt` chapter cache files while storing rich XHTML + images in `.json`.
+ * Canonicalizes URLs before hashing (with fallback lookup on the raw URL key) so resumed
+ * downloads always hit previously cached chapters across scheme/fragment/mirror variations.
  */
 class ChapterCache(context: Context) {
 
@@ -23,16 +25,28 @@ class ChapterCache(context: Context) {
         File(rootDir, EpubBuilder.slug(novelTitle)).apply { mkdirs() }
 
     fun cacheKey(url: String): String =
+        hashUrl(RanobesUrlClassifier.canonicalize(url))
+
+    private fun rawCacheKey(url: String): String = hashUrl(url)
+
+    private fun hashUrl(value: String): String =
         MessageDigest.getInstance("SHA-1")
-            .digest(url.toByteArray(Charsets.UTF_8))
+            .digest(value.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
             .take(20)
+
+    private fun candidateKeys(url: String): List<String> {
+        val canonical = cacheKey(url)
+        val raw = rawCacheKey(url)
+        return if (canonical == raw) listOf(canonical) else listOf(canonical, raw)
+    }
 
     fun hasChapter(novelTitle: String, chapterUrl: String): Boolean {
         val dir = File(rootDir, EpubBuilder.slug(novelTitle))
         if (!dir.exists()) return false
-        val key = cacheKey(chapterUrl)
-        return File(dir, "$key.json").exists() || File(dir, "$key.txt").exists()
+        return candidateKeys(chapterUrl).any { key ->
+            File(dir, "$key.json").exists() || File(dir, "$key.txt").exists()
+        }
     }
 
     /**
@@ -50,38 +64,39 @@ class ChapterCache(context: Context) {
 
     fun readChapter(novelTitle: String, chapterUrl: String, chapterNumber: Int): ChapterContent? {
         val dir = novelDir(novelTitle)
-        val key = cacheKey(chapterUrl)
-
-        val jsonFile = File(dir, "$key.json")
-        if (jsonFile.exists()) {
-            return runCatching {
-                val obj = JSONObject(jsonFile.readText(Charsets.UTF_8))
-                val title = obj.optString("title")
-                val body = obj.optString("bodyXhtml")
-                if (body.isBlank()) return null
-                val imgsArr = obj.optJSONArray("imageUrls")
-                val imgs = if (imgsArr != null) {
-                    (0 until imgsArr.length()).mapNotNull { i ->
-                        imgsArr.optString(i).takeIf { it.isNotBlank() }
+        for (key in candidateKeys(chapterUrl)) {
+            val jsonFile = File(dir, "$key.json")
+            if (jsonFile.exists()) {
+                val parsed = runCatching {
+                    val obj = JSONObject(jsonFile.readText(Charsets.UTF_8))
+                    val title = obj.optString("title")
+                    val body = obj.optString("bodyXhtml")
+                    if (body.isBlank()) return@runCatching null
+                    val imgsArr = obj.optJSONArray("imageUrls")
+                    val imgs = if (imgsArr != null) {
+                        (0 until imgsArr.length()).mapNotNull { i ->
+                            imgsArr.optString(i).takeIf { it.isNotBlank() }
+                        }
+                    } else {
+                        emptyList()
                     }
-                } else {
-                    emptyList()
-                }
-                ChapterContent(title = title, bodyXhtml = body, imageUrls = imgs, number = chapterNumber)
-            }.getOrNull()
-        }
+                    ChapterContent(title = title, bodyXhtml = body, imageUrls = imgs, number = chapterNumber)
+                }.getOrNull()
+                if (parsed != null) return parsed
+            }
 
-        // Backward-compatible read for v1.0 plain-text `.txt` cache files
-        val legacyFile = File(dir, "$key.txt")
-        if (legacyFile.exists()) {
-            val lines = runCatching { legacyFile.readLines(Charsets.UTF_8) }.getOrNull() ?: return null
-            if (lines.size > 1) {
-                val title = lines[0]
-                val bodyXhtml = lines.drop(1)
-                    .filter { it.isNotBlank() }
-                    .joinToString("\n") { "<p>${RanobesParser.escapeXml(it)}</p>" }
-                if (bodyXhtml.isNotBlank()) {
-                    return ChapterContent(title = title, bodyXhtml = bodyXhtml, number = chapterNumber)
+            // Backward-compatible read for v1.0 plain-text `.txt` cache files
+            val legacyFile = File(dir, "$key.txt")
+            if (legacyFile.exists()) {
+                val lines = runCatching { legacyFile.readLines(Charsets.UTF_8) }.getOrNull()
+                if (lines != null && lines.size > 1) {
+                    val title = lines[0]
+                    val bodyXhtml = lines.drop(1)
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n") { "<p>${RanobesParser.escapeXml(it)}</p>" }
+                    if (bodyXhtml.isNotBlank()) {
+                        return ChapterContent(title = title, bodyXhtml = bodyXhtml, number = chapterNumber)
+                    }
                 }
             }
         }
@@ -113,16 +128,18 @@ class ChapterCache(context: Context) {
 
     fun readImage(novelTitle: String, imageUrl: String): EmbeddedImage? {
         val imgDir = File(novelDir(novelTitle), "images")
-        val key = cacheKey(imageUrl)
-        val match = imgDir.listFiles { f -> f.isFile && f.name.startsWith("$key.") }?.firstOrNull()
-            ?: return null
-        val ext = match.extension.lowercase().ifEmpty { "jpg" }
-        val bytes = runCatching { match.readBytes() }.getOrNull() ?: return null
-        return EmbeddedImage(
-            filename = "img_$key.$ext",
-            mimeType = EpubBuilder.mimeTypeForExt(ext),
-            bytes = bytes,
-        )
+        for (key in candidateKeys(imageUrl)) {
+            val match = imgDir.listFiles { f -> f.isFile && f.name.startsWith("$key.") }?.firstOrNull()
+                ?: continue
+            val ext = match.extension.lowercase().ifEmpty { "jpg" }
+            val bytes = runCatching { match.readBytes() }.getOrNull() ?: continue
+            return EmbeddedImage(
+                filename = "img_$key.$ext",
+                mimeType = EpubBuilder.mimeTypeForExt(ext),
+                bytes = bytes,
+            )
+        }
+        return null
     }
 
     fun writeImage(novelTitle: String, imageUrl: String, bytes: ByteArray, ext: String): EmbeddedImage {

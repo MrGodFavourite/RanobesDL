@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import app.ranobesdl.core.network.ChallengeException
 import app.ranobesdl.core.network.ChapterListLayout
+import app.ranobesdl.core.network.DownloadRangePlanner
 import app.ranobesdl.core.network.ListPageChapter
 import app.ranobesdl.core.network.ListPageResult
 import app.ranobesdl.core.network.NoInternetException
@@ -130,7 +131,6 @@ class BrowseNovelViewModel(
                 limit = preview.firstListPage?.limit ?: ChapterListLayout.DEFAULT_LIMIT
 
                 val firstRows = buildNewestFirstRows(
-                    page = 1,
                     pageResult = preview.firstListPage,
                     totalChapters = preview.totalChapters,
                 )
@@ -147,8 +147,11 @@ class BrowseNovelViewModel(
                     )
                 }
 
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    val maxCh = preview.totalChapters.coerceAtLeast(1)
+                    val preservedFrom = current.fromText.toIntOrNull()?.coerceIn(1, maxCh)?.toString() ?: "1"
+                    val preservedTo = current.toText.toIntOrNull()?.coerceIn(1, maxCh)?.toString() ?: maxCh.toString()
+                    current.copy(
                         sourceUrl = targetNovelUrl,
                         isLoading = false,
                         preview = preview,
@@ -158,8 +161,8 @@ class BrowseNovelViewModel(
                         chapters = firstRows,
                         hasMoreChapters = pagesCount > 1,
                         chaptersError = null,
-                        fromText = "1",
-                        toText = preview.totalChapters.coerceAtLeast(1).toString(),
+                        fromText = preservedFrom,
+                        toText = preservedTo,
                         rangeError = false,
                     )
                 }
@@ -213,7 +216,6 @@ class BrowseNovelViewModel(
 
         if (sort == ChapterListSort.NEWEST_FIRST) {
             val firstRows = buildNewestFirstRows(
-                page = 1,
                 pageResult = cachedFirstPage,
                 totalChapters = preview.totalChapters,
             )
@@ -228,9 +230,8 @@ class BrowseNovelViewModel(
                 )
             }
         } else {
-            // Oldest first: if only 1 page, reverse page 1; otherwise lazily load the last page first
             if (pagesCount <= 1) {
-                val oldestRows = buildNewestFirstRows(1, cachedFirstPage, preview.totalChapters).asReversed()
+                val oldestRows = buildNewestFirstRows(cachedFirstPage, preview.totalChapters).asReversed()
                 _uiState.update {
                     it.copy(
                         chapterSort = sort,
@@ -371,11 +372,6 @@ class BrowseNovelViewModel(
         }
     }
 
-    /**
-     * Resolves the chapter to start reading:
-     * - If the novel is tracked and has a last-read chapter, opens that.
-     * - Otherwise fetches only the oldest list page (1 request) to open Chapter 1.
-     */
     fun startReading() {
         val state = _uiState.value
         val preview = state.preview ?: return
@@ -396,7 +392,6 @@ class BrowseNovelViewModel(
                     return@launch
                 }
 
-                // Check if we already have Chapter 1 loaded
                 val loadedCh1 = state.chapters.firstOrNull { it.number == 1 }
                 if (loadedCh1 != null) {
                     _uiState.update {
@@ -408,7 +403,6 @@ class BrowseNovelViewModel(
                     return@launch
                 }
 
-                // Fetch only the oldest page (last page) to get Chapter 1
                 val lastPage = if (pagesCount <= 1 && cachedFirstPage != null) {
                     cachedFirstPage!!
                 } else {
@@ -458,16 +452,34 @@ class BrowseNovelViewModel(
         _uiState.update { it.copy(openReaderTarget = null) }
     }
 
-    fun openDownloadSheet() {
-        val total = _uiState.value.totalChapters.coerceAtLeast(1)
+    /**
+     * Opens the Download Range picker. When [fromChapter] is provided (e.g. from tapping
+     * "Download from here" on a chapter row in either ascending or descending order),
+     * pre-fills `fromText` with that exact 1-based chronological chapter number.
+     */
+    fun openDownloadSheet(fromChapter: Int? = null) {
+        val state = _uiState.value
+        val total = state.totalChapters.coerceAtLeast(1)
+        val clampedStart = fromChapter?.coerceIn(1, total)
         _uiState.update {
             it.copy(
                 showDownloadSheet = true,
-                fromText = it.fromText.ifBlank { "1" },
-                toText = it.toText.ifBlank { total.toString() },
+                fromText = clampedStart?.toString() ?: it.fromText.ifBlank { "1" },
+                toText = if (clampedStart != null) total.toString() else it.toText.ifBlank { total.toString() },
                 rangeError = false,
             )
         }
+    }
+
+    fun openDownloadFromRow(row: DisplayedChapterRow, indexInList: Int) {
+        val state = _uiState.value
+        val resolvedNum = DownloadRangePlanner.resolveChapterNumberFromList(
+            explicitChapterNumber = row.number,
+            indexInDisplayedList = indexInList,
+            totalChapters = state.totalChapters.coerceAtLeast(1),
+            isDescending = state.chapterSort == ChapterListSort.NEWEST_FIRST,
+        )
+        openDownloadSheet(fromChapter = resolvedNum)
     }
 
     fun closeDownloadSheet() {
@@ -504,15 +516,23 @@ class BrowseNovelViewModel(
         val state = _uiState.value
         val preview = state.preview ?: return
         val max = preview.totalChapters.coerceAtLeast(1)
-        val from = state.fromText.toIntOrNull() ?: 1
-        val to = state.toText.toIntOrNull() ?: max
-        if (from < 1 || to < from || from > max) {
+        val from = state.fromText.toIntOrNull()
+        val to = state.toText.toIntOrNull()
+        if (from == null || to == null || from < 1 || to < from || from > max) {
             _uiState.update { it.copy(rangeError = true) }
             return
         }
-        val clampedTo = to.coerceAtMost(max)
+        val planned = DownloadRangePlanner.planRange(
+            fromChapter = from,
+            toChapter = to,
+            remoteTotalChapters = max,
+        )
+        if (planned == null) {
+            _uiState.update { it.copy(rangeError = true) }
+            return
+        }
         viewModelScope.launch {
-            val id = downloadRepository.enqueueDownload(preview, from, clampedTo)
+            val id = downloadRepository.enqueueDownload(preview, planned.fromChapter, planned.toChapter)
             _uiState.update {
                 it.copy(
                     queuedJobId = id,
@@ -528,7 +548,6 @@ class BrowseNovelViewModel(
     }
 
     private fun buildNewestFirstRows(
-        page: Int,
         pageResult: ListPageResult?,
         totalChapters: Int,
     ): List<DisplayedChapterRow> {

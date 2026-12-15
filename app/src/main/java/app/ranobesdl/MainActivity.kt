@@ -3,18 +3,23 @@ package app.ranobesdl
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import app.ranobesdl.data.preferences.ThemeMode
 import app.ranobesdl.data.preferences.UserSettings
 import app.ranobesdl.ui.navigation.AppDestination
 import app.ranobesdl.ui.navigation.RanobesNavHost
@@ -41,6 +46,31 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by container.settingsRepository.settingsFlow
                 .collectAsState(initial = UserSettings())
+
+            val systemDark = isSystemInDarkTheme()
+            val useDarkBars = when (settings.themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK, ThemeMode.RED_OLED, ThemeMode.PURPLE_OLED -> true
+            }
+            val isOled = settings.themeMode.isOled
+
+            LaunchedEffect(useDarkBars, isOled) {
+                val barScrim = when {
+                    isOled -> AndroidColor.BLACK
+                    useDarkBars -> AndroidColor.TRANSPARENT
+                    else -> AndroidColor.TRANSPARENT
+                }
+                val barStyle = if (useDarkBars) {
+                    SystemBarStyle.dark(barScrim)
+                } else {
+                    SystemBarStyle.light(barScrim, AndroidColor.argb(0x80, 0x1B, 0x1B, 0x1B))
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle,
+                )
+            }
 
             RanobesDLTheme(
                 themeMode = settings.themeMode,

@@ -4,13 +4,17 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import android.speech.tts.TextToSpeech
@@ -19,6 +23,7 @@ import android.speech.tts.Voice
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -29,6 +34,7 @@ import app.ranobesdl.R
 import app.ranobesdl.RanobesApp
 import app.ranobesdl.core.reader.ReaderBlock
 import app.ranobesdl.core.tts.TtsEngineHelper
+import app.ranobesdl.core.tts.TtsSentence
 import app.ranobesdl.core.tts.TtsTextChunker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +62,7 @@ enum class TtsSleepMode(val minutes: Int?) {
 data class TtsVoiceOption(
     val name: String,
     val localeTag: String,
+    val languageLabel: String,
     val displayLabel: String,
     val isNetwork: Boolean,
 )
@@ -70,12 +77,17 @@ data class TtsPlaybackState(
     val chapterNumber: Int = 0,
     val chapterTitle: String = "",
     val currentBlockIndex: Int = -1,
-    val totalParagraphs: Int = 0,
+    val currentSentenceStart: Int = -1,
+    val currentSentenceEnd: Int = -1,
+    val totalSentences: Int = 0,
+    val hasPrevChapter: Boolean = false,
+    val hasNextChapter: Boolean = false,
     val speed: Float = 1.0f,
     val pitch: Float = 1.0f,
     val selectedVoiceName: String? = null,
     val selectedLanguageTag: String? = null,
     val availableVoices: List<TtsVoiceOption> = emptyList(),
+    val availableLanguages: List<Pair<String, String>> = emptyList(), // localeTag to displayName
     val sleepMode: TtsSleepMode = TtsSleepMode.OFF,
     val sleepRemainingMinutes: Int? = null,
     val autoContinue: Boolean = true,
@@ -85,12 +97,14 @@ data class TtsPlaybackState(
 )
 
 /**
- * Foreground `mediaPlayback` service powering Text-to-Speech:
- * - Prefers Google Speech Services (`com.google.android.tts`) with automatic fallback
- * - Splits long paragraphs under `TextToSpeech.getMaxSpeechInputLength()`
- * - Integrates `MediaSessionCompat` + `MediaStyle` for notification, lock screen & headset buttons
- * - Handles `AudioManager` focus (pauses on calls/transient loss, resumes when focus returns)
- * - Supports sleep timer, screen-off playback (WakeLock), and auto-continue to the next chapter
+ * Foreground `mediaPlayback` service powering Text-to-Speech (modeled after QuickNovel):
+ * - Sentence-level splitting with gapless `QUEUE_ADD` pre-queuing and exact highlight offsets
+ * - Prefers Google Speech Services (`com.google.android.tts`) with system fallback
+ * - `MediaSessionCompat` + `MediaStyle` notification (prev/next chapter, play/pause, stop),
+ *   lock-screen controls, and headset media buttons
+ * - `AudioManager` focus (pauses on calls/transient loss, resumes after) + BecomingNoisy pause
+ * - Partial WakeLock for reliable screen-off background playback
+ * - Sleep timer (pauses countdown when playback is paused) & offline-first chapter auto-advance
  */
 class TtsService : Service() {
 
@@ -104,15 +118,28 @@ class TtsService : Service() {
     private var audioFocusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
-    private var paragraphs: List<ReaderBlock.Paragraph> = emptyList()
-    private var currentParagraphCursor: Int = 0
-    private var currentChunks: List<String> = emptyList()
-    private var currentChunkCursor: Int = 0
+    private var sentences: List<TtsSentence> = emptyList()
+    private var currentSentenceCursor: Int = 0
+    private var queuedThroughIndex: Int = -1
+    private var playbackGeneration: Long = 0L
+
+    private var prevChapterUrl: String? = null
     private var nextChapterUrl: String? = null
     private var pausedByAudioFocus: Boolean = false
+    private var noisyReceiverRegistered: Boolean = false
+    private var isLoadingChapter: Boolean = false
 
     private var sleepTimerJob: Job? = null
-    private var sleepEndTimeMs: Long = 0L
+    private var sleepRemainingMs: Long = 0L
+
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && _state.value.isPlaying) {
+                pausedByAudioFocus = false
+                pausePlayback()
+            }
+        }
+    }
 
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
@@ -152,7 +179,12 @@ class TtsService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Ensure foreground promotion happens promptly on every startForegroundService() call
+        if (intent?.action != ACTION_STOP) {
+            promoteForeground()
+        }
         MediaButtonReceiver.handleIntent(mediaSession, intent)
+
         val pending = pendingStart
         if (pending != null) {
             pendingStart = null
@@ -164,26 +196,72 @@ class TtsService : Service() {
                 chapterTitle = pending.chapterTitle,
                 blocks = pending.blocks,
                 startBlockIndex = pending.startBlockIndex,
+                prevUrl = pending.prevUrl,
                 nextUrl = pending.nextUrl,
             )
         }
+
         when (intent?.action) {
             ACTION_PLAY_PAUSE -> togglePlayPause()
-            ACTION_NEXT -> nextParagraph()
-            ACTION_PREV -> previousParagraph()
+            ACTION_NEXT_CHAPTER -> nextChapter()
+            ACTION_PREV_CHAPTER -> previousChapter()
+            ACTION_NEXT_SENTENCE -> nextSentence()
+            ACTION_PREV_SENTENCE -> previousSentence()
             ACTION_STOP -> stopPlayback()
         }
         return START_NOT_STICKY
     }
 
     private fun setupMediaSession() {
-        mediaSession = MediaSessionCompat(this, "RanobesDLTtsSession").apply {
+        val mbrPending = MediaButtonReceiver.buildMediaButtonPendingIntent(
+            this,
+            PlaybackStateCompat.ACTION_PLAY_PAUSE,
+        )
+        mediaSession = MediaSessionCompat(
+            this,
+            "RanobesDLTtsSession",
+            ComponentName(this, MediaButtonReceiver::class.java),
+            mbrPending,
+        ).apply {
             setCallback(object : MediaSessionCompat.Callback() {
+                override fun onMediaButtonEvent(mediaButtonEvent: Intent?): Boolean {
+                    @Suppress("DEPRECATION")
+                    val keyEvent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        mediaButtonEvent?.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                    } else {
+                        mediaButtonEvent?.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                    }
+                    if (keyEvent != null && keyEvent.action == KeyEvent.ACTION_DOWN) {
+                        when (keyEvent.keyCode) {
+                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> togglePlayPause()
+                            KeyEvent.KEYCODE_MEDIA_PLAY -> resumePlayback()
+                            KeyEvent.KEYCODE_MEDIA_PAUSE -> pausePlayback()
+                            KeyEvent.KEYCODE_MEDIA_STOP -> stopPlayback()
+                            KeyEvent.KEYCODE_MEDIA_NEXT -> nextChapter()
+                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> previousChapter()
+                            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                            KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD,
+                            KeyEvent.KEYCODE_MEDIA_STEP_FORWARD -> nextSentence()
+                            KeyEvent.KEYCODE_MEDIA_REWIND,
+                            KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD,
+                            KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> previousSentence()
+                            else -> return super.onMediaButtonEvent(mediaButtonEvent)
+                        }
+                        return true
+                    }
+                    return super.onMediaButtonEvent(mediaButtonEvent)
+                }
+
                 override fun onPlay() = resumePlayback()
                 override fun onPause() = pausePlayback()
-                override fun onSkipToNext() = nextParagraph()
-                override fun onSkipToPrevious() = previousParagraph()
+                override fun onSkipToNext() = nextChapter()
+                override fun onSkipToPrevious() = previousChapter()
+                override fun onFastForward() = nextSentence()
+                override fun onRewind() = previousSentence()
                 override fun onStop() = stopPlayback()
+                override fun onCustomAction(action: String?, extras: Bundle?) {
+                    if (action == ACTION_STOP) stopPlayback()
+                }
             })
             isActive = true
         }
@@ -198,7 +276,6 @@ class TtsService : Service() {
                 ttsInitialized = true
                 onEngineReady()
             } else if (hasGoogle) {
-                // Retry with system default engine if Google TTS failed to bind
                 tts = TextToSpeech(this) { fallbackStatus ->
                     if (fallbackStatus == TextToSpeech.SUCCESS) {
                         ttsInitialized = true
@@ -234,25 +311,36 @@ class TtsService : Service() {
     private fun onEngineReady() {
         val engine = tts ?: return
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) = Unit
+            override fun onStart(utteranceId: String?) {
+                val (gen, idx) = parseUtteranceId(utteranceId) ?: return
+                serviceScope.launch { onUtteranceStarted(gen, idx) }
+            }
 
             override fun onDone(utteranceId: String?) {
-                serviceScope.launch { onChunkFinished() }
+                val (gen, idx) = parseUtteranceId(utteranceId) ?: return
+                serviceScope.launch { onUtteranceCompleted(gen, idx) }
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                serviceScope.launch { onChunkFinished() }
+                val (gen, idx) = parseUtteranceId(utteranceId) ?: return
+                serviceScope.launch { onUtteranceCompleted(gen, idx) }
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                serviceScope.launch { onChunkFinished() }
+                val (gen, idx) = parseUtteranceId(utteranceId) ?: return
+                serviceScope.launch { onUtteranceCompleted(gen, idx) }
             }
         })
 
         serviceScope.launch {
             val settings = container.settingsRepository.current()
             val voices = loadVoiceOptions(engine)
+            val languages = voices
+                .distinctBy { it.localeTag }
+                .map { it.localeTag to it.languageLabel }
+                .sortedBy { it.second }
+
             applyVoiceAndParams(
                 engine = engine,
                 speed = settings.ttsSpeed,
@@ -274,14 +362,14 @@ class TtsService : Service() {
                     selectedVoiceName = settings.ttsVoiceName ?: engine.voice?.name,
                     selectedLanguageTag = settings.ttsLanguageTag ?: engine.voice?.locale?.toLanguageTag(),
                     availableVoices = voices,
+                    availableLanguages = languages,
                     autoContinue = settings.ttsAutoContinue,
                     voiceDataMissing = missingData,
                     errorMessage = null,
                 )
             }
-            // If playback was queued before engine finished initializing, start now
-            if (_state.value.isPlaying && paragraphs.isNotEmpty()) {
-                speakCurrentParagraph()
+            if (_state.value.isPlaying && sentences.isNotEmpty()) {
+                speakFromCurrentCursor()
             }
         }
     }
@@ -289,15 +377,18 @@ class TtsService : Service() {
     private fun loadVoiceOptions(engine: TextToSpeech): List<TtsVoiceOption> {
         val rawVoices: Set<Voice> = runCatching { engine.voices }.getOrNull().orEmpty()
         return rawVoices
-            .filter { !it.isNetworkConnectionRequired || it.locale != null }
-            .sortedWith(compareBy<Voice>({ it.locale.displayLanguage }, { it.isNetworkConnectionRequired }, { it.name }))
+            .filter { it.locale != null }
+            .sortedWith(compareBy<Voice>({ it.locale.displayName }, { it.isNetworkConnectionRequired }, { it.name }))
             .map { v ->
                 val tag = v.locale.toLanguageTag()
-                val label = "${v.locale.displayName} (${v.name.substringAfterLast('-')})"
+                val langLabel = v.locale.displayName
+                val suffix = v.name.substringAfterLast('-')
+                val netTag = if (v.isNetworkConnectionRequired) " · Net" else ""
                 TtsVoiceOption(
                     name = v.name,
                     localeTag = tag,
-                    displayLabel = label,
+                    languageLabel = langLabel,
+                    displayLabel = "$langLabel ($suffix)$netTag",
                     isNetwork = v.isNetworkConnectionRequired,
                 )
             }
@@ -330,18 +421,35 @@ class TtsService : Service() {
         chapterTitle: String,
         blocks: List<ReaderBlock>,
         startBlockIndex: Int,
+        prevUrl: String?,
         nextUrl: String?,
     ) {
-        paragraphs = blocks.filterIsInstance<ReaderBlock.Paragraph>()
-        if (paragraphs.isEmpty()) return
+        val maxLen = runCatching { TextToSpeech.getMaxSpeechInputLength() }
+            .getOrDefault(3500)
+            .coerceAtMost(3500)
 
+        val builtSentences = mutableListOf<TtsSentence>()
+        blocks.filterIsInstance<ReaderBlock.Paragraph>().forEach { para ->
+            builtSentences += TtsTextChunker.splitIntoSentences(
+                text = para.plainText,
+                blockIndex = para.index,
+                maxLength = maxLen,
+            )
+        }
+        if (builtSentences.isEmpty()) return
+
+        sentences = builtSentences
+        prevChapterUrl = prevUrl
         nextChapterUrl = nextUrl
-        val targetIdx = paragraphs.indexOfFirst { it.index >= startBlockIndex }.takeIf { it >= 0 } ?: 0
-        currentParagraphCursor = targetIdx
-        currentChunks = emptyList()
-        currentChunkCursor = 0
+        isLoadingChapter = false
+
+        val targetIdx = sentences.indexOfFirst { it.blockIndex >= startBlockIndex }
+            .takeIf { it >= 0 } ?: 0
+        currentSentenceCursor = targetIdx
+        queuedThroughIndex = -1
         pausedByAudioFocus = false
 
+        val firstSentence = sentences[currentSentenceCursor]
         _state.update {
             it.copy(
                 isActive = true,
@@ -351,18 +459,24 @@ class TtsService : Service() {
                 chapterUrl = chapterUrl,
                 chapterNumber = chapterNumber,
                 chapterTitle = chapterTitle,
-                currentBlockIndex = paragraphs[currentParagraphCursor].index,
-                totalParagraphs = paragraphs.size,
+                currentBlockIndex = firstSentence.blockIndex,
+                currentSentenceStart = firstSentence.startChar,
+                currentSentenceEnd = firstSentence.endChar,
+                totalSentences = sentences.size,
+                hasPrevChapter = !prevUrl.isNullOrBlank(),
+                hasNextChapter = !nextUrl.isNullOrBlank(),
                 errorMessage = null,
             )
         }
 
         if (requestAudioFocus()) {
+            registerNoisyReceiver()
             acquireWakeLock()
-            promoteForeground()
+            // Update MediaSession playing state BEFORE posting foreground notification (Android 16 requirement)
             updateMediaSessionState(isPlaying = true)
+            promoteForeground()
             if (ttsInitialized) {
-                speakCurrentParagraph()
+                speakFromCurrentCursor()
             }
         }
     }
@@ -372,7 +486,10 @@ class TtsService : Service() {
     }
 
     fun pausePlayback() {
+        playbackGeneration++
+        queuedThroughIndex = -1
         tts?.stop()
+        unregisterNoisyReceiver()
         releaseWakeLock()
         _state.update { it.copy(isPlaying = false) }
         updateMediaSessionState(isPlaying = false)
@@ -380,51 +497,67 @@ class TtsService : Service() {
     }
 
     fun resumePlayback() {
-        if (paragraphs.isEmpty()) return
+        if (sentences.isEmpty()) return
         if (!requestAudioFocus()) return
+        registerNoisyReceiver()
         acquireWakeLock()
         _state.update { it.copy(isActive = true, isPlaying = true) }
-        promoteForeground()
         updateMediaSessionState(isPlaying = true)
+        promoteForeground()
         if (ttsInitialized) {
-            speakCurrentParagraph()
+            speakFromCurrentCursor()
         }
     }
 
-    fun nextParagraph() {
-        if (paragraphs.isEmpty()) return
-        if (currentParagraphCursor < paragraphs.lastIndex) {
-            currentParagraphCursor++
-            currentChunks = emptyList()
-            currentChunkCursor = 0
-            updateCurrentBlockAndPersist()
-            if (_state.value.isPlaying) speakCurrentParagraph()
+    fun nextSentence() {
+        if (sentences.isEmpty()) return
+        if (currentSentenceCursor < sentences.lastIndex) {
+            currentSentenceCursor++
+            updateCurrentSentenceAndPersist()
+            if (_state.value.isPlaying) speakFromCurrentCursor()
         } else {
             handleEndOfChapter()
         }
     }
 
-    fun previousParagraph() {
-        if (paragraphs.isEmpty()) return
-        if (currentParagraphCursor > 0) {
-            currentParagraphCursor--
-            currentChunks = emptyList()
-            currentChunkCursor = 0
-            updateCurrentBlockAndPersist()
-            if (_state.value.isPlaying) speakCurrentParagraph()
+    fun previousSentence() {
+        if (sentences.isEmpty()) return
+        if (currentSentenceCursor > 0) {
+            currentSentenceCursor--
+            updateCurrentSentenceAndPersist()
+            if (_state.value.isPlaying) speakFromCurrentCursor()
+        } else if (!prevChapterUrl.isNullOrBlank()) {
+            previousChapter()
         } else if (_state.value.isPlaying) {
-            currentChunkCursor = 0
-            speakCurrentParagraph()
+            speakFromCurrentCursor()
         }
     }
 
+    fun nextChapter() {
+        val nextUrl = nextChapterUrl
+        if (nextUrl.isNullOrBlank()) {
+            pausePlayback()
+            return
+        }
+        loadAndStartChapter(nextUrl)
+    }
+
+    fun previousChapter() {
+        val prevUrl = prevChapterUrl
+        if (prevUrl.isNullOrBlank()) {
+            currentSentenceCursor = 0
+            updateCurrentSentenceAndPersist()
+            if (_state.value.isPlaying) speakFromCurrentCursor()
+            return
+        }
+        loadAndStartChapter(prevUrl)
+    }
+
     fun jumpToBlock(blockIndex: Int) {
-        val idx = paragraphs.indexOfFirst { it.index >= blockIndex }.takeIf { it >= 0 } ?: return
-        currentParagraphCursor = idx
-        currentChunks = emptyList()
-        currentChunkCursor = 0
-        updateCurrentBlockAndPersist()
-        if (_state.value.isPlaying) speakCurrentParagraph()
+        val idx = sentences.indexOfFirst { it.blockIndex >= blockIndex }.takeIf { it >= 0 } ?: return
+        currentSentenceCursor = idx
+        updateCurrentSentenceAndPersist()
+        if (_state.value.isPlaying) speakFromCurrentCursor()
     }
 
     fun updateSpeed(speed: Float) {
@@ -432,7 +565,7 @@ class TtsService : Service() {
         tts?.setSpeechRate(clamped)
         _state.update { it.copy(speed = clamped) }
         serviceScope.launch { container.settingsRepository.setTtsSpeed(clamped) }
-        if (_state.value.isPlaying) speakCurrentParagraph()
+        if (_state.value.isPlaying) speakFromCurrentCursor()
     }
 
     fun updatePitch(pitch: Float) {
@@ -440,7 +573,32 @@ class TtsService : Service() {
         tts?.setPitch(clamped)
         _state.update { it.copy(pitch = clamped) }
         serviceScope.launch { container.settingsRepository.setTtsPitch(clamped) }
-        if (_state.value.isPlaying) speakCurrentParagraph()
+        if (_state.value.isPlaying) speakFromCurrentCursor()
+    }
+
+    fun selectLanguage(localeTag: String) {
+        val matchingVoice = _state.value.availableVoices.firstOrNull {
+            it.localeTag.equals(localeTag, ignoreCase = true) && !it.isNetwork
+        } ?: _state.value.availableVoices.firstOrNull {
+            it.localeTag.equals(localeTag, ignoreCase = true)
+        }
+        if (matchingVoice != null) {
+            selectVoice(matchingVoice)
+            return
+        }
+        val engine = tts
+        if (engine != null) {
+            applyVoiceAndParams(engine, _state.value.speed, _state.value.pitch, null, localeTag)
+        }
+        _state.update {
+            it.copy(
+                selectedLanguageTag = localeTag,
+                selectedVoiceName = null,
+                voiceDataMissing = false,
+            )
+        }
+        serviceScope.launch { container.settingsRepository.setTtsVoice(null, localeTag) }
+        if (_state.value.isPlaying) speakFromCurrentCursor()
     }
 
     fun selectVoice(option: TtsVoiceOption) {
@@ -456,7 +614,7 @@ class TtsService : Service() {
             )
         }
         serviceScope.launch { container.settingsRepository.setTtsVoice(option.name, option.localeTag) }
-        if (_state.value.isPlaying) speakCurrentParagraph()
+        if (_state.value.isPlaying) speakFromCurrentCursor()
     }
 
     fun setAutoContinue(enabled: Boolean) {
@@ -470,25 +628,34 @@ class TtsService : Service() {
         val mins = mode.minutes ?: return
         if (mins <= 0) return // END_OF_CHAPTER handled in handleEndOfChapter()
 
-        sleepEndTimeMs = System.currentTimeMillis() + mins * 60_000L
+        sleepRemainingMs = mins * 60_000L
         sleepTimerJob = serviceScope.launch {
+            var lastTick = System.currentTimeMillis()
             while (isActive) {
-                val leftMs = sleepEndTimeMs - System.currentTimeMillis()
-                if (leftMs <= 0L) {
+                delay(5_000L)
+                val now = System.currentTimeMillis()
+                val elapsed = (now - lastTick).coerceAtLeast(0L)
+                lastTick = now
+                // Like QuickNovel, only count down while actively playing
+                if (!_state.value.isPlaying) continue
+                sleepRemainingMs -= elapsed
+                if (sleepRemainingMs <= 0L) {
                     _state.update { it.copy(sleepMode = TtsSleepMode.OFF, sleepRemainingMinutes = null) }
                     pausePlayback()
                     break
                 }
-                val leftMins = ((leftMs + 59_999L) / 60_000L).toInt()
+                val leftMins = ((sleepRemainingMs + 59_999L) / 60_000L).toInt()
                 _state.update { it.copy(sleepRemainingMinutes = leftMins) }
-                delay(15_000L)
             }
         }
     }
 
     fun stopPlayback() {
+        playbackGeneration++
+        queuedThroughIndex = -1
         sleepTimerJob?.cancel()
         tts?.stop()
+        unregisterNoisyReceiver()
         abandonAudioFocus()
         releaseWakeLock()
         _state.update {
@@ -496,6 +663,8 @@ class TtsService : Service() {
                 isActive = false,
                 isPlaying = false,
                 currentBlockIndex = -1,
+                currentSentenceStart = -1,
+                currentSentenceEnd = -1,
                 sleepMode = TtsSleepMode.OFF,
                 sleepRemainingMinutes = null,
             )
@@ -505,48 +674,63 @@ class TtsService : Service() {
         stopSelf()
     }
 
-    private fun speakCurrentParagraph() {
+    /**
+     * Speaks `sentences[currentSentenceCursor]` immediately (`QUEUE_FLUSH`) and pre-queues
+     * the following sentence (`QUEUE_ADD`) for gapless transitions like QuickNovel.
+     */
+    private fun speakFromCurrentCursor() {
         val engine = tts ?: return
-        if (!ttsInitialized || currentParagraphCursor !in paragraphs.indices) return
-
-        val para = paragraphs[currentParagraphCursor]
-        val maxLen = runCatching { TextToSpeech.getMaxSpeechInputLength() }.getOrDefault(3500)
-            .coerceAtMost(3500)
-        currentChunks = TtsTextChunker.split(para.plainText, maxLength = maxLen)
-        currentChunkCursor = 0
-        updateCurrentBlockAndPersist()
-        speakCurrentChunk(engine)
-    }
-
-    private fun speakCurrentChunk(engine: TextToSpeech) {
-        if (!_state.value.isPlaying) return
-        val chunk = currentChunks.getOrNull(currentChunkCursor)
-        if (chunk == null) {
-            onParagraphCompleted()
+        if (!ttsInitialized || !_state.value.isPlaying) return
+        if (currentSentenceCursor !in sentences.indices) {
+            handleEndOfChapter()
             return
         }
-        val utteranceId = "p${currentParagraphCursor}_c${currentChunkCursor}_${System.nanoTime()}"
-        engine.speak(chunk, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+
+        val gen = ++playbackGeneration
+        val current = sentences[currentSentenceCursor]
+        updateCurrentSentenceAndPersist()
+
+        engine.speak(
+            current.speakText,
+            TextToSpeech.QUEUE_FLUSH,
+            null,
+            buildUtteranceId(gen, currentSentenceCursor),
+        )
+        queuedThroughIndex = currentSentenceCursor
+        enqueueNextSentenceIfNeeded(engine, gen, currentSentenceCursor + 1)
     }
 
-    private fun onChunkFinished() {
-        if (!_state.value.isPlaying) return
-        currentChunkCursor++
-        val engine = tts ?: return
-        if (currentChunkCursor < currentChunks.size) {
-            speakCurrentChunk(engine)
-        } else {
-            onParagraphCompleted()
+    private fun enqueueNextSentenceIfNeeded(engine: TextToSpeech, gen: Long, nextIdx: Int) {
+        if (gen != playbackGeneration || !_state.value.isPlaying) return
+        if (nextIdx !in sentences.indices || nextIdx <= queuedThroughIndex) return
+        val next = sentences[nextIdx]
+        engine.speak(
+            next.speakText,
+            TextToSpeech.QUEUE_ADD,
+            null,
+            buildUtteranceId(gen, nextIdx),
+        )
+        queuedThroughIndex = nextIdx
+    }
+
+    private fun onUtteranceStarted(gen: Long, idx: Int) {
+        if (gen != playbackGeneration || !_state.value.isPlaying) return
+        if (idx !in sentences.indices) return
+        if (currentSentenceCursor != idx) {
+            currentSentenceCursor = idx
+            updateCurrentSentenceAndPersist()
         }
+        tts?.let { enqueueNextSentenceIfNeeded(it, gen, idx + 1) }
     }
 
-    private fun onParagraphCompleted() {
-        if (!_state.value.isPlaying) return
-        if (currentParagraphCursor < paragraphs.lastIndex) {
-            currentParagraphCursor++
-            speakCurrentParagraph()
-        } else {
+    private fun onUtteranceCompleted(gen: Long, idx: Int) {
+        if (gen != playbackGeneration || !_state.value.isPlaying) return
+        if (idx >= sentences.lastIndex) {
             handleEndOfChapter()
+        } else if (queuedThroughIndex <= idx) {
+            // Safety fallback if the pre-queued utterance was not enqueued
+            currentSentenceCursor = idx + 1
+            speakFromCurrentCursor()
         }
     }
 
@@ -562,11 +746,23 @@ class TtsService : Service() {
             pausePlayback()
             return
         }
+        loadAndStartChapter(nextUrl)
+    }
+
+    private fun loadAndStartChapter(targetUrl: String) {
+        if (isLoadingChapter) return
+        isLoadingChapter = true
+        val st = _state.value
+        playbackGeneration++
+        queuedThroughIndex = -1
+        tts?.stop()
+
         serviceScope.launch {
             try {
+                // ReaderRepository checks offline ChapterCache and saved EPUBs before network
                 val loaded = container.readerRepository.loadChapter(
                     novelId = st.novelId,
-                    chapterUrl = nextUrl,
+                    chapterUrl = targetUrl,
                     fallbackNovelTitle = st.novelTitle,
                 )
                 startChapter(
@@ -577,31 +773,60 @@ class TtsService : Service() {
                     chapterTitle = loaded.title,
                     blocks = loaded.blocks,
                     startBlockIndex = 0,
+                    prevUrl = loaded.prevChapterUrl,
                     nextUrl = loaded.nextChapterUrl,
                 )
             } catch (e: Exception) {
+                isLoadingChapter = false
                 _state.update { it.copy(errorMessage = e.message) }
                 pausePlayback()
             }
         }
     }
 
-    private fun updateCurrentBlockAndPersist() {
-        val para = paragraphs.getOrNull(currentParagraphCursor) ?: return
+    private fun updateCurrentSentenceAndPersist() {
+        val sentence = sentences.getOrNull(currentSentenceCursor) ?: return
         val st = _state.value
-        _state.update { it.copy(currentBlockIndex = para.index) }
-        refreshNotification()
-        val novelId = st.novelId
-        if (novelId != null && st.chapterUrl.isNotBlank()) {
-            serviceScope.launch(Dispatchers.IO) {
-                container.readerRepository.saveTtsPosition(
-                    novelId = novelId,
-                    chapterUrl = st.chapterUrl,
-                    chapterNumber = st.chapterNumber,
-                    paragraphIndex = para.index,
-                )
+        val blockChanged = st.currentBlockIndex != sentence.blockIndex
+        _state.update {
+            it.copy(
+                currentBlockIndex = sentence.blockIndex,
+                currentSentenceStart = sentence.startChar,
+                currentSentenceEnd = sentence.endChar,
+            )
+        }
+        if (blockChanged) {
+            refreshNotification()
+            val novelId = st.novelId
+            if (novelId != null && st.chapterUrl.isNotBlank()) {
+                serviceScope.launch(Dispatchers.IO) {
+                    container.readerRepository.saveTtsPosition(
+                        novelId = novelId,
+                        chapterUrl = st.chapterUrl,
+                        chapterNumber = st.chapterNumber,
+                        paragraphIndex = sentence.blockIndex,
+                    )
+                }
             }
         }
+    }
+
+    private fun registerNoisyReceiver() {
+        if (noisyReceiverRegistered) return
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        ContextCompat.registerReceiver(
+            this,
+            becomingNoisyReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        noisyReceiverRegistered = true
+    }
+
+    private fun unregisterNoisyReceiver() {
+        if (!noisyReceiverRegistered) return
+        runCatching { unregisterReceiver(becomingNoisyReceiver) }
+        noisyReceiverRegistered = false
     }
 
     private fun requestAudioFocus(): Boolean {
@@ -612,6 +837,7 @@ class TtsService : Service() {
             .build()
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(attrs)
+            .setAcceptsDelayedFocusGain(true)
             .setOnAudioFocusChangeListener(audioFocusListener)
             .build()
         audioFocusRequest = req
@@ -625,7 +851,7 @@ class TtsService : Service() {
 
     private fun acquireWakeLock() {
         if (wakeLock?.isHeld == false) {
-            wakeLock?.acquire(4 * 60 * 60 * 1000L) // 4h safety cap
+            wakeLock?.acquire(4 * 60 * 60 * 1000L)
         }
     }
 
@@ -644,19 +870,33 @@ class TtsService : Service() {
                     PlaybackStateCompat.ACTION_PLAY_PAUSE or
                     PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
                     PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+                    PlaybackStateCompat.ACTION_FAST_FORWARD or
+                    PlaybackStateCompat.ACTION_REWIND or
                     PlaybackStateCompat.ACTION_STOP
             )
             .setState(
                 if (isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
                 PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN,
-                st.speed,
+                if (isPlaying) st.speed else 0f,
+            )
+            .addCustomAction(
+                ACTION_STOP,
+                getString(R.string.tts_stop),
+                android.R.drawable.ic_menu_close_clear_cancel,
             )
             .build()
         mediaSession?.setPlaybackState(playbackState)
         mediaSession?.setMetadata(
             MediaMetadataCompat.Builder()
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, st.chapterTitle.ifBlank { getString(R.string.app_name) })
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, st.novelTitle.ifBlank { getString(R.string.app_name) })
+                .putString(
+                    MediaMetadataCompat.METADATA_KEY_TITLE,
+                    st.chapterTitle.ifBlank { getString(R.string.app_name) },
+                )
+                .putString(
+                    MediaMetadataCompat.METADATA_KEY_ARTIST,
+                    st.novelTitle.ifBlank { getString(R.string.app_name) },
+                )
+                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, -1L)
                 .build()
         )
     }
@@ -672,9 +912,9 @@ class TtsService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val prevPending = serviceActionPendingIntent(901, ACTION_PREV)
+        val prevChapterPending = serviceActionPendingIntent(901, ACTION_PREV_CHAPTER)
         val playPausePending = serviceActionPendingIntent(902, ACTION_PLAY_PAUSE)
-        val nextPending = serviceActionPendingIntent(903, ACTION_NEXT)
+        val nextChapterPending = serviceActionPendingIntent(903, ACTION_NEXT_CHAPTER)
         val stopPending = serviceActionPendingIntent(904, ACTION_STOP)
 
         val playPauseIcon = if (st.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
@@ -683,18 +923,34 @@ class TtsService : Service() {
         return NotificationCompat.Builder(this, DownloadNotifications.CHANNEL_TTS)
             .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle(st.chapterTitle.ifBlank { st.novelTitle.ifBlank { getString(R.string.app_name) } })
-            .setContentText(st.novelTitle)
+            .setContentText(st.novelTitle.ifBlank { getString(R.string.tts_title) })
             .setContentIntent(openApp)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setOngoing(st.isPlaying)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .addAction(android.R.drawable.ic_media_previous, getString(R.string.tts_prev_paragraph), prevPending)
+            .addAction(
+                android.R.drawable.ic_media_previous,
+                getString(R.string.tts_prev_chapter),
+                prevChapterPending,
+            )
             .addAction(playPauseIcon, playPauseLabel, playPausePending)
-            .addAction(android.R.drawable.ic_media_next, getString(R.string.tts_next_paragraph), nextPending)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.tts_stop), stopPending)
+            .addAction(
+                android.R.drawable.ic_media_next,
+                getString(R.string.tts_next_chapter),
+                nextChapterPending,
+            )
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                getString(R.string.tts_stop),
+                stopPending,
+            )
             .setStyle(
                 MediaStyle()
                     .setMediaSession(mediaSession?.sessionToken)
                     .setShowActionsInCompactView(0, 1, 2)
+                    .setShowCancelButton(true)
+                    .setCancelButtonIntent(stopPending)
             )
             .build()
     }
@@ -730,8 +986,10 @@ class TtsService : Service() {
     override fun onDestroy() {
         activeInstance = null
         sleepTimerJob?.cancel()
+        unregisterNoisyReceiver()
         abandonAudioFocus()
         releaseWakeLock()
+        tts?.setOnUtteranceProgressListener(null)
         tts?.stop()
         tts?.shutdown()
         tts = null
@@ -744,8 +1002,10 @@ class TtsService : Service() {
 
     companion object {
         private const val ACTION_PLAY_PAUSE = "app.ranobesdl.tts.PLAY_PAUSE"
-        private const val ACTION_NEXT = "app.ranobesdl.tts.NEXT"
-        private const val ACTION_PREV = "app.ranobesdl.tts.PREV"
+        private const val ACTION_NEXT_CHAPTER = "app.ranobesdl.tts.NEXT_CHAPTER"
+        private const val ACTION_PREV_CHAPTER = "app.ranobesdl.tts.PREV_CHAPTER"
+        private const val ACTION_NEXT_SENTENCE = "app.ranobesdl.tts.NEXT_SENTENCE"
+        private const val ACTION_PREV_SENTENCE = "app.ranobesdl.tts.PREV_SENTENCE"
         private const val ACTION_STOP = "app.ranobesdl.tts.STOP"
 
         private val _state = MutableStateFlow(TtsPlaybackState())
@@ -754,6 +1014,17 @@ class TtsService : Service() {
         @Volatile
         var activeInstance: TtsService? = null
             private set
+
+        private fun buildUtteranceId(gen: Long, index: Int): String = "g${gen}_s${index}"
+
+        private fun parseUtteranceId(id: String?): Pair<Long, Int>? {
+            if (id.isNullOrBlank() || !id.startsWith("g")) return null
+            val parts = id.substring(1).split("_s")
+            if (parts.size != 2) return null
+            val gen = parts[0].toLongOrNull() ?: return null
+            val idx = parts[1].toIntOrNull() ?: return null
+            return gen to idx
+        }
 
         fun startAndPlay(
             context: Context,
@@ -764,7 +1035,8 @@ class TtsService : Service() {
             chapterTitle: String,
             blocks: List<ReaderBlock>,
             startBlockIndex: Int,
-            nextUrl: String?,
+            prevUrl: String? = null,
+            nextUrl: String? = null,
         ) {
             val running = activeInstance
             if (running != null) {
@@ -776,6 +1048,7 @@ class TtsService : Service() {
                     chapterTitle = chapterTitle,
                     blocks = blocks,
                     startBlockIndex = startBlockIndex,
+                    prevUrl = prevUrl,
                     nextUrl = nextUrl,
                 )
             } else {
@@ -787,6 +1060,7 @@ class TtsService : Service() {
                     chapterTitle = chapterTitle,
                     blocks = blocks,
                     startBlockIndex = startBlockIndex,
+                    prevUrl = prevUrl,
                     nextUrl = nextUrl,
                 )
                 ContextCompat.startForegroundService(context, Intent(context, TtsService::class.java))
@@ -801,11 +1075,11 @@ class TtsService : Service() {
             val chapterTitle: String,
             val blocks: List<ReaderBlock>,
             val startBlockIndex: Int,
+            val prevUrl: String?,
             val nextUrl: String?,
         )
 
         @Volatile
         private var pendingStart: PendingStartPayload? = null
     }
-
 }

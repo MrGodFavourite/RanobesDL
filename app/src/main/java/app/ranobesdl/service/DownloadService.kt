@@ -15,6 +15,7 @@ import app.ranobesdl.core.epub.EpubBuilder
 import app.ranobesdl.core.network.CaptchaCancelled
 import app.ranobesdl.core.network.ChallengeException
 import app.ranobesdl.core.network.ChapterContent
+import app.ranobesdl.core.network.DownloadRangePlanner
 import app.ranobesdl.core.network.EmbeddedImage
 import app.ranobesdl.core.network.LazyChapterListResolver
 import app.ranobesdl.core.network.ListPageChapter
@@ -196,7 +197,7 @@ class DownloadService : Service() {
                 initialKnownChapters = savedByNumber,
             )
 
-            // Determine requested target chapters before fetching any list pages.
+            // Parse explicit chapter list if present, otherwise use the user's [fromChapter..toChapter].
             val requestedExplicit = initialJob.targetChapterNumbersCsv
                 ?.split(",")
                 ?.mapNotNull { it.trim().toIntOrNull() }
@@ -205,16 +206,14 @@ class DownloadService : Service() {
                 ?.sorted()
                 ?.takeIf { it.isNotEmpty() }
 
-            val initialTargets: List<Int> = requestedExplicit ?: run {
-                val from = initialJob.fromChapter.coerceAtLeast(1)
-                val to = initialJob.toChapter.coerceAtLeast(from)
-                (from..to).toList()
-            }
+            val requestedFrom = initialJob.fromChapter.coerceAtLeast(1)
+            val requestedTo = initialJob.toChapter.coerceAtLeast(requestedFrom)
+            val prelimTargets: List<Int> = requestedExplicit ?: (requestedFrom..requestedTo).toList()
 
             // Only fetch list page 1 upfront if at least one requested chapter is missing from Room.
-            val allAlreadyKnown = initialTargets.all { it in savedByNumber }
-            val remoteTotal = if (allAlreadyKnown && initialJob.totalRemoteChapters >= initialTargets.last()) {
-                maxOf(initialJob.totalRemoteChapters, trackedNovel.totalChaptersOnSite, initialTargets.last())
+            val allAlreadyKnown = prelimTargets.all { it in savedByNumber }
+            val remoteTotal = if (allAlreadyKnown) {
+                maxOf(initialJob.totalRemoteChapters, trackedNovel.totalChaptersOnSite, prelimTargets.last())
             } else {
                 val checkingText = getString(R.string.notif_fetching_list_text)
                 dao.updateStatus(jobId, DownloadStatus.FETCHING_LIST, detail = checkingText)
@@ -226,39 +225,58 @@ class DownloadService : Service() {
                     max = 0,
                     indeterminate = true,
                 )
-                val header = resolver.initialize(fallbackTotal = initialJob.totalRemoteChapters)
+                val header = resolver.initialize(
+                    fallbackTotal = maxOf(initialJob.totalRemoteChapters, trackedNovel.totalChaptersOnSite, prelimTargets.last()),
+                )
                 if (header.totalChapters <= 0) {
                     throw IOException(getString(R.string.error_no_chapters))
                 }
-                header.totalChapters
+                maxOf(header.totalChapters, prelimTargets.last().takeIf { allAlreadyKnown } ?: 0)
             }
 
-            val targetNumbers: List<Int> = initialTargets
-                .filter { it in 1..remoteTotal }
-                .ifEmpty { throw IOException(getString(R.string.error_no_chapters)) }
+            val planned = DownloadRangePlanner.planRange(
+                fromChapter = requestedFrom,
+                toChapter = requestedTo,
+                explicitChapters = requestedExplicit,
+                remoteTotalChapters = remoteTotal,
+            ) ?: throw IOException(getString(R.string.error_no_chapters))
 
-            val from = targetNumbers.first()
-            val last = targetNumbers.last()
+            val targetNumbers = planned.targets
+            val from = planned.fromChapter
+            val last = planned.toChapter
             val totalCount = targetNumbers.size
 
-            currentStage = DownloadStatus.DOWNLOADING
-            dao.clearSkippedForJob(jobId)
-            dao.updateStatus(jobId, DownloadStatus.DOWNLOADING, detail = null)
-            dao.updateProgress(jobId, done = 0, total = totalCount, skipped = 0, etaSeconds = null)
+            // Pre-scan locally cached chapters in the chosen range so cancel/resume continues
+            // directly from the first not-yet-downloaded chapter without re-fetching the list.
+            val chaptersByNumber = HashMap<Int, ChapterContent>(totalCount)
+            val cachedNumbers = HashSet<Int>()
+            for (chapterNum in targetNumbers) {
+                val known = savedByNumber[chapterNum] ?: continue
+                val cached = cache.readChapter(initialJob.title, known.url, chapterNum)
+                if (cached != null) {
+                    chaptersByNumber[chapterNum] = cached
+                    cachedNumbers += chapterNum
+                }
+            }
 
-            val chapters = ArrayList<ChapterContent>(totalCount)
-            val embeddedImages = LinkedHashMap<String, EmbeddedImage>()
+            val partition = DownloadRangePlanner.partitionResumeRange(targetNumbers, cachedNumbers)
+            var doneCount = partition.initialDoneCount
             var skippedCount = 0
             var networkFetchedCount = 0
             var totalNetworkMs = 0L
 
-            // Resolve a chapter URL on demand (page by page) and download it immediately.
-            targetNumbers.forEachIndexed { doneIndex, chapterNum ->
+            currentStage = DownloadStatus.DOWNLOADING
+            dao.clearSkippedForJob(jobId)
+            dao.updateStatus(jobId, DownloadStatus.DOWNLOADING, detail = null)
+            dao.updateProgress(jobId, done = doneCount, total = totalCount, skipped = 0, etaSeconds = null)
+
+            // Download only the pending (not-yet-cached) chapters in the chosen range.
+            for (chapterNum in partition.pendingToDownload) {
                 if (pauseRequestedForJobId == jobId || cancelRequestedForJobId == jobId) {
                     throw CancellationException()
                 }
 
-                val remaining = totalCount - doneIndex
+                val remaining = (totalCount - doneCount).coerceAtLeast(1)
                 val etaSec = if (networkFetchedCount > 0) {
                     ((totalNetworkMs / networkFetchedCount) * remaining) / 1000L
                 } else {
@@ -267,7 +285,7 @@ class DownloadService : Service() {
 
                 dao.updateProgress(
                     id = jobId,
-                    done = doneIndex,
+                    done = doneCount,
                     total = totalCount,
                     skipped = skippedCount,
                     etaSeconds = etaSec,
@@ -277,8 +295,8 @@ class DownloadService : Service() {
                 updateForegroundNotification(
                     jobId = jobId,
                     title = initialJob.title,
-                    text = getString(R.string.notif_downloading_text, doneIndex, totalCount, etaLabel),
-                    progress = doneIndex,
+                    text = getString(R.string.notif_downloading_text, doneCount, totalCount, etaLabel),
+                    progress = doneCount,
                     max = totalCount,
                     indeterminate = false,
                 )
@@ -286,6 +304,7 @@ class DownloadService : Service() {
                 val remoteItem = resolver.resolveChapter(chapterNum)
                 if (remoteItem == null) {
                     skippedCount++
+                    doneCount++
                     val reason = "Chapter $chapterNum not found in chapter list"
                     dao.insertSkipped(
                         SkippedChapterEntity(
@@ -295,7 +314,7 @@ class DownloadService : Service() {
                             reason = reason,
                         )
                     )
-                    return@forEachIndexed
+                    continue
                 }
 
                 val chapterUrl = remoteItem.url
@@ -323,6 +342,7 @@ class DownloadService : Service() {
                             throw e
                         }
                         skippedCount++
+                        doneCount++
                         val reason = e.message ?: "Network error"
                         dao.insertSkipped(
                             SkippedChapterEntity(
@@ -333,7 +353,7 @@ class DownloadService : Service() {
                             )
                         )
                         tracker.markChapterFailed(trackedNovel.id, chapterUrl, chapterNum, reason)
-                        return@forEachIndexed
+                        continue
                     }
                     totalNetworkMs += (System.currentTimeMillis() - startMs).coerceAtLeast(200L)
                     networkFetchedCount++
@@ -341,6 +361,7 @@ class DownloadService : Service() {
                     val parsed = RanobesParser.parseChapter(html, chapterUrl)?.copy(number = chapterNum)
                     if (parsed == null) {
                         skippedCount++
+                        doneCount++
                         val reason = "Empty or unreadable chapter body"
                         dao.insertSkipped(
                             SkippedChapterEntity(
@@ -351,7 +372,7 @@ class DownloadService : Service() {
                             )
                         )
                         tracker.markChapterFailed(trackedNovel.id, chapterUrl, chapterNum, reason)
-                        return@forEachIndexed
+                        continue
                     }
                     cache.writeChapter(initialJob.title, chapterUrl, parsed)
                     tracker.markChapterDownloaded(
@@ -363,14 +384,26 @@ class DownloadService : Service() {
                     parsed
                 }
 
-                // Download or load cached inline images for this chapter
+                chaptersByNumber[chapterNum] = chapter
+                doneCount++
+            }
+
+            // Assemble chapters in exact requested chronological order and load/fetch inline images.
+            val chapters = targetNumbers.mapNotNull { chaptersByNumber[it] }
+            if (chapters.isEmpty()) {
+                throw IOException(getString(R.string.error_no_chapters))
+            }
+
+            val embeddedImages = LinkedHashMap<String, EmbeddedImage>()
+            for (chapter in chapters) {
+                val referer = savedByNumber[chapter.number]?.url ?: initialJob.novelUrl
                 for (imgUrl in chapter.imageUrls) {
                     if (embeddedImages.containsKey(imgUrl)) continue
                     val cachedImg = cache.readImage(initialJob.title, imgUrl)
                     if (cachedImg != null) {
                         embeddedImages[imgUrl] = cachedImg
                     } else {
-                        val downloaded = client.bytes(imgUrl, referer = chapterUrl)
+                        val downloaded = client.bytes(imgUrl, referer = referer)
                         if (downloaded != null) {
                             val savedImg = cache.writeImage(
                                 novelTitle = initialJob.title,
@@ -382,11 +415,6 @@ class DownloadService : Service() {
                         }
                     }
                 }
-                chapters += chapter
-            }
-
-            if (chapters.isEmpty()) {
-                throw IOException(getString(R.string.error_no_chapters))
             }
 
             // Build EPUB & save to MediaStore Downloads or SAF folder

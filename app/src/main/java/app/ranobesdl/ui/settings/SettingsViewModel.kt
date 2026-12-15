@@ -50,6 +50,14 @@ class SettingsViewModel(
         viewModelScope.launch { settingsRepository.setDynamicColor(enabled) }
     }
 
+    fun setOpenNovelInApp(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setOpenNovelInApp(enabled) }
+    }
+
+    fun setAdBlockEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setAdBlockEnabled(enabled) }
+    }
+
     fun setRequestDelayMs(delayMs: Long) {
         viewModelScope.launch { settingsRepository.setRequestDelayMs(delayMs) }
     }

@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -293,7 +293,7 @@ fun BrowseNovelScreen(
                                 }
 
                                 FilledTonalButton(
-                                    onClick = viewModel::openDownloadSheet,
+                                    onClick = { viewModel.openDownloadSheet() },
                                     enabled = preview.totalChapters > 0,
                                     modifier = Modifier
                                         .weight(1f)
@@ -367,7 +367,7 @@ fun BrowseNovelScreen(
                         item(key = "synopsis") {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 tonalElevation = 1.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -428,8 +428,8 @@ fun BrowseNovelScreen(
                         }
                     }
 
-                    // Chapter rows
-                    items(state.chapters, key = { it.url }) { ch ->
+                    // Chapter rows with direct "Download from here" button
+                    itemsIndexed(state.chapters, key = { _, ch -> ch.url }) { index, ch ->
                         Column {
                             Row(
                                 modifier = Modifier
@@ -437,9 +437,9 @@ fun BrowseNovelScreen(
                                     .clickable {
                                         onOpenReader(state.trackedNovelId, ch.url, info.title)
                                     }
-                                    .padding(vertical = 12.dp, horizontal = 4.dp),
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
                                     text = "#${ch.number}",
@@ -455,6 +455,17 @@ fun BrowseNovelScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
+                                IconButton(
+                                    onClick = { viewModel.openDownloadFromRow(ch, index) },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = stringResource(R.string.browse_download_from_here, ch.number),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         }
@@ -512,7 +523,11 @@ fun BrowseNovelScreen(
     // Download Range Picker bottom sheet
     if (state.showDownloadSheet && state.preview != null) {
         val total = state.totalChapters.coerceAtLeast(1)
-        ModalBottomSheet(onDismissRequest = viewModel::closeDownloadSheet) {
+        ModalBottomSheet(
+            onDismissRequest = viewModel::closeDownloadSheet,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

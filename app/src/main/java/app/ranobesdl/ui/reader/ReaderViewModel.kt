@@ -208,25 +208,45 @@ class ReaderViewModel(
             chapterTitle = chapter.title,
             blocks = chapter.blocks,
             startBlockIndex = blockIndex ?: _uiState.value.currentParagraphIndex,
+            prevUrl = chapter.prevChapterUrl,
             nextUrl = chapter.nextChapterUrl,
         )
     }
 
     fun toggleTtsPlayPause(context: Context) {
         val st = ttsState.value
-        if (!st.isActive) {
+        val chapter = _uiState.value.chapter
+        if (!st.isActive || (chapter != null && st.chapterUrl != chapter.chapterUrl)) {
             startTtsFromCurrentPosition(context)
         } else {
             TtsService.activeInstance?.togglePlayPause()
         }
     }
 
-    fun ttsPreviousParagraph() {
-        TtsService.activeInstance?.previousParagraph()
+    fun ttsJumpToBlock(context: Context, blockIndex: Int) {
+        val st = ttsState.value
+        val chapter = _uiState.value.chapter ?: return
+        if (st.isActive && st.chapterUrl == chapter.chapterUrl) {
+            TtsService.activeInstance?.jumpToBlock(blockIndex)
+        } else {
+            startTtsFromCurrentPosition(context, blockIndex = blockIndex)
+        }
     }
 
-    fun ttsNextParagraph() {
-        TtsService.activeInstance?.nextParagraph()
+    fun ttsPreviousSentence() {
+        TtsService.activeInstance?.previousSentence()
+    }
+
+    fun ttsNextSentence() {
+        TtsService.activeInstance?.nextSentence()
+    }
+
+    fun ttsPreviousChapter() {
+        TtsService.activeInstance?.previousChapter()
+    }
+
+    fun ttsNextChapter() {
+        TtsService.activeInstance?.nextChapter()
     }
 
     fun ttsStop() {
@@ -241,6 +261,11 @@ class ReaderViewModel(
     fun ttsSetPitch(pitch: Float) {
         TtsService.activeInstance?.updatePitch(pitch)
             ?: viewModelScope.launch { settingsRepository.setTtsPitch(pitch) }
+    }
+
+    fun ttsSelectLanguage(localeTag: String) {
+        TtsService.activeInstance?.selectLanguage(localeTag)
+            ?: viewModelScope.launch { settingsRepository.setTtsVoice(null, localeTag) }
     }
 
     fun ttsSelectVoice(option: TtsVoiceOption) {

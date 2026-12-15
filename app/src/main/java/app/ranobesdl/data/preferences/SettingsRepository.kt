@@ -20,6 +20,14 @@ enum class ThemeMode {
     SYSTEM,
     LIGHT,
     DARK,
+    RED_OLED,
+    PURPLE_OLED;
+
+    val isOled: Boolean
+        get() = this == RED_OLED || this == PURPLE_OLED
+
+    val isAlwaysDark: Boolean
+        get() = this == DARK || isOled
 }
 
 enum class ReaderTheme {
@@ -45,9 +53,10 @@ data class UserSettings(
     val requestDelayMs: Long = 1500L,
     val saveFolderUri: String? = null,
     val saveFolderLabel: String? = null,
-    // Browser & Ad Blocking
+    // Integrated Browse WebView
     val lastBrowserUrl: String = DEFAULT_BROWSER_URL,
     val adBlockEnabled: Boolean = true,
+    val openNovelInApp: Boolean = true,
     // Reader
     val readerTheme: ReaderTheme = ReaderTheme.DARK,
     val readerFont: ReaderFont = ReaderFont.SERIF,
@@ -66,7 +75,7 @@ data class UserSettings(
     val lastBackgroundCheckAt: Long = 0L,
 ) {
     companion object {
-        const val DEFAULT_BROWSER_URL = "https://ranobes.net/"
+        const val DEFAULT_BROWSER_URL = "https://ranobes.top/"
     }
 }
 
@@ -81,6 +90,7 @@ class SettingsRepository(private val context: Context) {
 
         val LAST_BROWSER_URL = stringPreferencesKey("last_browser_url")
         val ADBLOCK_ENABLED = booleanPreferencesKey("adblock_enabled")
+        val OPEN_NOVEL_IN_APP = booleanPreferencesKey("open_novel_in_app")
 
         val READER_THEME = stringPreferencesKey("reader_theme")
         val READER_FONT = stringPreferencesKey("reader_font")
@@ -110,6 +120,7 @@ class SettingsRepository(private val context: Context) {
             lastBrowserUrl = prefs[Keys.LAST_BROWSER_URL]?.takeIf { it.startsWith("http") }
                 ?: UserSettings.DEFAULT_BROWSER_URL,
             adBlockEnabled = prefs[Keys.ADBLOCK_ENABLED] ?: true,
+            openNovelInApp = prefs[Keys.OPEN_NOVEL_IN_APP] ?: true,
             readerTheme = prefs[Keys.READER_THEME]?.let { runCatching { ReaderTheme.valueOf(it) }.getOrNull() }
                 ?: ReaderTheme.DARK,
             readerFont = prefs[Keys.READER_FONT]?.let { runCatching { ReaderFont.valueOf(it) }.getOrNull() }
@@ -166,6 +177,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setAdBlockEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.ADBLOCK_ENABLED] = enabled }
+    }
+
+    suspend fun setOpenNovelInApp(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.OPEN_NOVEL_IN_APP] = enabled }
     }
 
     suspend fun setReaderTheme(theme: ReaderTheme) {

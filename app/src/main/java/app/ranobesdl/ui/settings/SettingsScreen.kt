@@ -4,10 +4,16 @@ import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -18,10 +24,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Inventory2
@@ -52,6 +60,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -62,10 +72,24 @@ import app.ranobesdl.BuildConfig
 import app.ranobesdl.R
 import app.ranobesdl.data.preferences.ThemeMode
 import app.ranobesdl.ui.components.formatFileSize
+import app.ranobesdl.ui.theme.IndigoPrimaryDark
+import app.ranobesdl.ui.theme.IndigoPrimaryLight
+import app.ranobesdl.ui.theme.OledBlack
+import app.ranobesdl.ui.theme.PaperBackgroundLight
+import app.ranobesdl.ui.theme.PurpleOledPrimary
+import app.ranobesdl.ui.theme.RedOledPrimary
+import app.ranobesdl.ui.theme.TrueDarkBackground
 import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
 
-@OptIn(ExperimentalMaterial3Api::class)
+private data class ThemeOptionPreview(
+    val mode: ThemeMode,
+    val labelRes: Int,
+    val bgSwatch: Color,
+    val accentSwatch: Color,
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
@@ -154,7 +178,7 @@ fun SettingsScreen(
             SectionHeader(stringResource(R.string.settings_section_appearance))
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 tonalElevation = 1.dp,
             ) {
                 Column(
@@ -167,23 +191,85 @@ fun SettingsScreen(
                         text = stringResource(R.string.settings_theme),
                         style = MaterialTheme.typography.titleMedium,
                     )
-                    val modes = listOf(
-                        ThemeMode.SYSTEM to stringResource(R.string.settings_theme_system),
-                        ThemeMode.LIGHT to stringResource(R.string.settings_theme_light),
-                        ThemeMode.DARK to stringResource(R.string.settings_theme_dark),
-                    )
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        modes.forEachIndexed { idx, (mode, label) ->
-                            SegmentedButton(
-                                selected = settings.themeMode == mode,
-                                onClick = { viewModel.setThemeMode(mode) },
-                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size),
-                                label = { Text(text = label, maxLines = 1) },
-                            )
+                    val themeOptions = remember {
+                        listOf(
+                            ThemeOptionPreview(ThemeMode.SYSTEM, R.string.settings_theme_system, TrueDarkBackground, IndigoPrimaryLight),
+                            ThemeOptionPreview(ThemeMode.LIGHT, R.string.settings_theme_light, PaperBackgroundLight, IndigoPrimaryLight),
+                            ThemeOptionPreview(ThemeMode.DARK, R.string.settings_theme_dark, TrueDarkBackground, IndigoPrimaryDark),
+                            ThemeOptionPreview(ThemeMode.RED_OLED, R.string.settings_theme_red_oled, OledBlack, RedOledPrimary),
+                            ThemeOptionPreview(ThemeMode.PURPLE_OLED, R.string.settings_theme_purple_oled, OledBlack, PurpleOledPrimary),
+                        )
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        themeOptions.forEach { option ->
+                            val selected = settings.themeMode == option.mode
+                            Surface(
+                                onClick = { viewModel.setThemeMode(option.mode) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    },
+                                ),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    // Two-tone color preview swatch (background ring + accent core)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(option.bgSwatch)
+                                            .border(1.5.dp, option.accentSwatch, CircleShape),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = option.accentSwatch,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(9.dp)
+                                                    .clip(CircleShape)
+                                                    .background(option.accentSwatch),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = stringResource(option.labelRes),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val dynamicDisabledByOled = settings.themeMode.isOled
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -194,19 +280,93 @@ fun SettingsScreen(
                                 Text(
                                     text = stringResource(R.string.settings_dynamic_color),
                                     style = MaterialTheme.typography.titleSmall,
+                                    color = if (dynamicDisabledByOled) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
                                 )
                                 Text(
-                                    text = stringResource(R.string.settings_dynamic_color_desc),
+                                    text = if (dynamicDisabledByOled) {
+                                        stringResource(R.string.settings_dynamic_color_oled_disabled)
+                                    } else {
+                                        stringResource(R.string.settings_dynamic_color_desc)
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Switch(
-                                checked = settings.dynamicColor,
+                                checked = settings.dynamicColor && !dynamicDisabledByOled,
+                                enabled = !dynamicDisabledByOled,
                                 onCheckedChange = viewModel::setDynamicColor,
                             )
                         }
+                    }
+                }
+            }
+
+            // Browse
+            SectionHeader(stringResource(R.string.settings_section_browse))
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 1.dp,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_browse_novel_behavior),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    val browseOptions = listOf(
+                        true to stringResource(R.string.settings_browse_open_in_app),
+                        false to stringResource(R.string.settings_browse_stay_in_site),
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        browseOptions.forEachIndexed { idx, (openInApp, label) ->
+                            SegmentedButton(
+                                selected = settings.openNovelInApp == openInApp,
+                                onClick = { viewModel.setOpenNovelInApp(openInApp) },
+                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = browseOptions.size),
+                                label = { Text(text = label, maxLines = 1) },
+                            )
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.settings_browse_novel_behavior_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_browse_clean_ads),
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_browse_clean_ads_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = settings.adBlockEnabled,
+                            onCheckedChange = viewModel::setAdBlockEnabled,
+                        )
                     }
                 }
             }
@@ -215,7 +375,7 @@ fun SettingsScreen(
             SectionHeader(stringResource(R.string.settings_section_downloads))
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 tonalElevation = 1.dp,
             ) {
                 Column(
@@ -322,7 +482,7 @@ fun SettingsScreen(
             SectionHeader(stringResource(R.string.settings_section_storage))
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 tonalElevation = 1.dp,
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -450,7 +610,7 @@ fun SettingsScreen(
             SectionHeader(stringResource(R.string.settings_section_about))
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 tonalElevation = 1.dp,
             ) {
                 Row(
@@ -495,6 +655,7 @@ fun SettingsScreen(
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             title = { Text(stringResource(R.string.settings_clear_cache_title)) },
             text = { Text(stringResource(R.string.settings_clear_cache_body)) },
             confirmButton = {

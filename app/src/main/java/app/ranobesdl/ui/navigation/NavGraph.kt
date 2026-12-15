@@ -1,13 +1,12 @@
 package app.ranobesdl.ui.navigation
 
+import android.app.Application
 import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Download
@@ -16,8 +15,10 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,7 +27,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -67,7 +70,7 @@ enum class AppDestination(
 
 private const val ROUTE_BROWSE_NOVEL = "browse_novel?url={url}"
 private const val ROUTE_NOVEL_DETAIL = "novel_detail/{novelId}"
-private const val ROUTE_READER = "reader?novelId={novelId}&url={url}&title={title}&para={para}"
+private const val ROUTE_READER = "reader?novelId={novelId}&url={url}&title={title}&para={para}&autoTts={autoTts}"
 
 @Composable
 fun RanobesNavHost(
@@ -78,14 +81,15 @@ fun RanobesNavHost(
     onDestinationConsumed: () -> Unit,
 ) {
     val navController = rememberNavController()
+    val application = LocalContext.current.applicationContext as Application
     val activeCount by container.downloadRepository.activeDownloadCountFlow
         .collectAsStateWithLifecycle(initialValue = 0)
 
-    val browseGridState = rememberLazyGridState()
-    val browseListState = rememberLazyListState()
-
     val browseViewModel: BrowseViewModel = viewModel(
-        factory = BrowseViewModel.Factory(ranobesClient = container.ranobesClient)
+        factory = BrowseViewModel.Factory(
+            application = application,
+            settingsRepository = container.settingsRepository,
+        )
     )
     val libraryViewModel: LibraryViewModel = viewModel(
         factory = LibraryViewModel.Factory(container.trackerRepository)
@@ -116,11 +120,19 @@ fun RanobesNavHost(
         }
     }
 
-    fun openReader(novelId: Long?, chapterUrl: String, title: String, startParagraph: Int = 0) {
+    fun openReader(
+        novelId: Long?,
+        chapterUrl: String,
+        title: String,
+        startParagraph: Int = 0,
+        autoStartTts: Boolean = false,
+    ) {
         val encodedUrl = Uri.encode(chapterUrl)
         val encodedTitle = Uri.encode(title)
         val idArg = novelId ?: -1L
-        navController.navigate("reader?novelId=$idArg&url=$encodedUrl&title=$encodedTitle&para=$startParagraph")
+        navController.navigate(
+            "reader?novelId=$idArg&url=$encodedUrl&title=$encodedTitle&para=$startParagraph&autoTts=$autoStartTts"
+        )
     }
 
     LaunchedEffect(sharedUrl) {
@@ -143,21 +155,42 @@ fun RanobesNavHost(
     val showBottomBar = currentDestination?.route in topLevelRoutes
 
     Scaffold(
-        // Zero outer window insets so TopAppBar in each screen applies status-bar padding once
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    tonalElevation = 0.dp,
+                ) {
+                    val navItemColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     AppDestination.entries.forEach { dest ->
                         val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
                         val label = stringResource(dest.labelRes)
                         NavigationBarItem(
                             selected = selected,
                             onClick = { navigateTopLevel(dest.route) },
+                            colors = navItemColors,
                             label = { Text(text = label, maxLines = 1) },
                             icon = {
                                 if (dest == AppDestination.DOWNLOADS && activeCount > 0) {
-                                    BadgedBox(badge = { Badge { Text(activeCount.toString()) } }) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge(
+                                                containerColor = MaterialTheme.colorScheme.primary,
+                                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                            ) {
+                                                Text(activeCount.toString())
+                                            }
+                                        }
+                                    ) {
                                         Icon(imageVector = dest.icon, contentDescription = label)
                                     }
                                 } else {
@@ -181,8 +214,15 @@ fun RanobesNavHost(
                 BrowseScreen(
                     viewModel = browseViewModel,
                     onOpenNovel = { url -> openBrowseNovel(url) },
-                    gridState = browseGridState,
-                    listState = browseListState,
+                    onOpenChapter = { chapterUrl, autoTts ->
+                        openReader(
+                            novelId = null,
+                            chapterUrl = chapterUrl,
+                            title = "",
+                            startParagraph = 0,
+                            autoStartTts = autoTts,
+                        )
+                    },
                 )
             }
 
@@ -269,12 +309,14 @@ fun RanobesNavHost(
                     navArgument("url") { type = NavType.StringType; defaultValue = "" },
                     navArgument("title") { type = NavType.StringType; defaultValue = "" },
                     navArgument("para") { type = NavType.IntType; defaultValue = 0 },
+                    navArgument("autoTts") { type = NavType.BoolType; defaultValue = false },
                 ),
             ) { entry ->
                 val rawNovelId = entry.arguments?.getLong("novelId") ?: -1L
                 val url = entry.arguments?.getString("url").orEmpty()
                 val title = entry.arguments?.getString("title").orEmpty()
                 val para = entry.arguments?.getInt("para") ?: 0
+                val autoTts = entry.arguments?.getBoolean("autoTts") ?: false
                 val readerViewModel: ReaderViewModel = viewModel(
                     factory = ReaderViewModel.Factory(
                         readerRepository = container.readerRepository,
@@ -288,6 +330,7 @@ fun RanobesNavHost(
                     fallbackNovelTitle = title,
                     startParagraphIndex = para,
                     startScrollOffset = 0,
+                    autoStartTts = autoTts,
                     onBack = { navController.popBackStack() },
                 )
             }

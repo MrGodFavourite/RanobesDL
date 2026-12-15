@@ -60,3 +60,58 @@ val ErrorDark = Color(0xFFFFB4AB)
 val OnErrorDark = Color(0xFF690005)
 val ErrorContainerDark = Color(0xFF93000A)
 val OnErrorContainerDark = Color(0xFFFFDAD6)
+
+// Shared Pure OLED Black Surfaces
+val OledBlack = Color(0xFF000000)
+val OledSurfaceLow = Color(0xFF050505)
+val OledSurface = Color(0xFF080808)
+val OledSurfaceHigh = Color(0xFF0A0A0A)
+val OledSurfaceHighest = Color(0xFF141414)
+val OledOnSurface = Color(0xFFF5F5F7)
+val OledOnSurfaceMuted = Color(0xFFA8A8B3)
+
+// Red + Black OLED Palette
+val RedOledPrimary = Color(0xFFFF3B30)
+val RedOledOnPrimary = Color(0xFFFFFFFF)
+val RedOledPrimaryContainer = Color(0xFF3B0906)
+val RedOledOnPrimaryContainer = Color(0xFFFFDAD6)
+
+val RedOledSecondary = Color(0xFFFF6961)
+val RedOledOnSecondary = Color(0xFF260302)
+val RedOledSecondaryContainer = Color(0xFF2B0B0A)
+val RedOledOnSecondaryContainer = Color(0xFFFFDAD6)
+
+val RedOledTertiary = Color(0xFFFF9F0A)
+val RedOledOnTertiary = Color(0xFF261400)
+val RedOledTertiaryContainer = Color(0xFF2E1A00)
+val RedOledOnTertiaryContainer = Color(0xFFFFE0B2)
+
+val RedOledOutline = Color(0xFF2E2222)
+val RedOledOutlineVariant = Color(0xFF1C1414)
+val RedOledError = Color(0xFFFF5449)
+val RedOledOnError = Color(0xFFFFFFFF)
+val RedOledErrorContainer = Color(0xFF4A0D0A)
+val RedOledOnErrorContainer = Color(0xFFFFDAD6)
+
+// Purple + Black OLED Palette
+val PurpleOledPrimary = Color(0xFFBB86FC)
+val PurpleOledOnPrimary = Color(0xFF1A0033)
+val PurpleOledPrimaryContainer = Color(0xFF2A124C)
+val PurpleOledOnPrimaryContainer = Color(0xFFEADDFF)
+
+val PurpleOledSecondary = Color(0xFF9C5CFF)
+val PurpleOledOnSecondary = Color(0xFFFFFFFF)
+val PurpleOledSecondaryContainer = Color(0xFF201038)
+val PurpleOledOnSecondaryContainer = Color(0xFFEADDFF)
+
+val PurpleOledTertiary = Color(0xFFCF9FFF)
+val PurpleOledOnTertiary = Color(0xFF20053B)
+val PurpleOledTertiaryContainer = Color(0xFF2D1647)
+val PurpleOledOnTertiaryContainer = Color(0xFFF2E2FF)
+
+val PurpleOledOutline = Color(0xFF2B2436)
+val PurpleOledOutlineVariant = Color(0xFF191521)
+val PurpleOledError = Color(0xFFFF6B6B)
+val PurpleOledOnError = Color(0xFF2B0000)
+val PurpleOledErrorContainer = Color(0xFF4A0D0D)
+val PurpleOledOnErrorContainer = Color(0xFFFFDAD6)

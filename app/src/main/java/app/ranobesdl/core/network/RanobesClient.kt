@@ -17,7 +17,7 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 /**
- * Provides a single consistent User-Agent for both OkHttp and CaptchaActivity WebView,
+ * Provides a single consistent User-Agent for both OkHttp and WebViews,
  * stripping the "; wv" token so Ranobes treats the WebView as a normal mobile browser.
  */
 object UserAgentProvider {
@@ -29,8 +29,8 @@ object UserAgentProvider {
 }
 
 /**
- * OkHttp cookies live directly in the WebView's CookieManager so once the user solves a check
- * in CaptchaActivity, every request here is automatically authorized with zero manual copying.
+ * OkHttp cookies live directly in the WebView's CookieManager so once the user logs in or solves
+ * a security check in Browse/CaptchaActivity, every OkHttp request shares the same session.
  */
 class WebViewCookieJar : CookieJar {
     private val cm get() = CookieManager.getInstance()
@@ -116,11 +116,6 @@ class RanobesClient(
         null
     }
 
-    /**
-     * Fetches a native catalog page for home (`/novels/`), a genre (`/tags/genre/<slug>/`),
-     * or search (`/f/l.title=<query>/sort=news_read/order=desc/`).
-     * Combines [sitePagesPerLoad] consecutive Ranobes pages to fill the grid smoothly.
-     */
     fun fetchCatalogPage(
         appPage: Int,
         genreSlug: String? = null,
@@ -192,8 +187,16 @@ class RanobesClient(
         }
 
         if (page1 != null) {
+            val pageLimit = (page1.limit ?: ChapterListLayout.DEFAULT_LIMIT).coerceAtLeast(1)
             val estimatedTotal = page1.totalChaptersHint
-                ?: (page1.links.size * page1.pagesCount).coerceAtLeast(page1.links.size)
+                ?: maxOf(
+                    info.novelPageTotalChapters,
+                    if (page1.pagesCount <= 1) {
+                        page1.links.size
+                    } else {
+                        (page1.pagesCount - 1) * pageLimit + page1.links.size
+                    },
+                ).coerceAtLeast(page1.links.size)
             return NovelPreview(
                 info = info,
                 totalChapters = estimatedTotal,
