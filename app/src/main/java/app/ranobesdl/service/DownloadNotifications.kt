@@ -14,11 +14,18 @@ import app.ranobesdl.R
 object DownloadNotifications {
     const val CHANNEL_PROGRESS = "downloads_progress"
     const val CHANNEL_ALERTS = "downloads_alerts"
+    const val CHANNEL_TTS = "tts_playback"
+    const val CHANNEL_UPDATES = "library_updates"
+
     const val FOREGROUND_NOTIFICATION_ID = 1001
+    const val TTS_NOTIFICATION_ID = 1002
     private const val ALERT_BASE_ID = 2000
+    private const val UPDATE_SUMMARY_ID = 3001
+    private const val UPDATE_CHALLENGE_ID = 3002
 
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
         val progressChannel = NotificationChannel(
             CHANNEL_PROGRESS,
             context.getString(R.string.notif_channel_progress_name),
@@ -34,8 +41,26 @@ object DownloadNotifications {
         ).apply {
             description = context.getString(R.string.notif_channel_alerts_desc)
         }
+        val ttsChannel = NotificationChannel(
+            CHANNEL_TTS,
+            context.getString(R.string.notif_channel_tts_name),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = context.getString(R.string.notif_channel_tts_desc)
+            setShowBadge(false)
+        }
+        val updatesChannel = NotificationChannel(
+            CHANNEL_UPDATES,
+            context.getString(R.string.notif_channel_updates_name),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = context.getString(R.string.notif_channel_updates_desc)
+        }
+
         nm.createNotificationChannel(progressChannel)
         nm.createNotificationChannel(alertsChannel)
+        nm.createNotificationChannel(ttsChannel)
+        nm.createNotificationChannel(updatesChannel)
     }
 
     fun buildProgressNotification(
@@ -153,6 +178,55 @@ object DownloadNotifications {
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(ALERT_BASE_ID + jobId.toInt(), notification)
+    }
+
+    fun postUpdatesFound(context: Context, novelsUpdated: Int, totalNewChapters: Int) {
+        val openLibrary = PendingIntent.getActivity(
+            context,
+            701,
+            Intent(context, MainActivity::class.java).apply {
+                putExtra(MainActivity.EXTRA_NAV_DEST, MainActivity.DEST_LIBRARY)
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setContentTitle(context.getString(R.string.notif_updates_title))
+            .setContentText(context.getString(R.string.notif_updates_text, totalNewChapters, novelsUpdated))
+            .setContentIntent(openLibrary)
+            .setAutoCancel(true)
+            .build()
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(UPDATE_SUMMARY_ID, notification)
+    }
+
+    fun postUpdateCheckChallengeNeeded(context: Context, novelTitle: String?) {
+        val openBrowse = PendingIntent.getActivity(
+            context,
+            702,
+            Intent(context, MainActivity::class.java).apply {
+                putExtra(MainActivity.EXTRA_NAV_DEST, MainActivity.DEST_BROWSE)
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val text = if (!novelTitle.isNullOrBlank()) {
+            context.getString(R.string.notif_update_challenge_text_named, novelTitle)
+        } else {
+            context.getString(R.string.notif_update_challenge_text)
+        }
+        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setContentTitle(context.getString(R.string.notif_update_challenge_title))
+            .setContentText(text)
+            .setContentIntent(openBrowse)
+            .setAutoCancel(true)
+            .build()
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(UPDATE_CHALLENGE_ID, notification)
     }
 
     fun formatEta(seconds: Long?): String {

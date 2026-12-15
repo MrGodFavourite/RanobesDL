@@ -1,10 +1,5 @@
 package app.ranobesdl.ui.library
 
-import android.app.Activity
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,25 +12,26 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.AutoStories
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.MenuBook
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Update
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -43,221 +39,240 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.ranobesdl.CaptchaActivity
 import app.ranobesdl.R
-import app.ranobesdl.core.epub.EpubStorage
-import app.ranobesdl.data.db.LibraryBookEntity
+import app.ranobesdl.data.db.NovelStatus
+import app.ranobesdl.data.db.TrackedNovelWithStats
 import app.ranobesdl.ui.components.BookCoverImage
 import app.ranobesdl.ui.components.EmptyStateCard
-import app.ranobesdl.ui.components.formatFileSize
-import kotlinx.coroutines.launch
+import app.ranobesdl.ui.components.StatusPill
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     viewModel: LibraryViewModel,
-    epubStorage: EpubStorage,
-    onNavigateToDownloads: () -> Unit,
-    onGoHome: () -> Unit,
+    onOpenNovelDetail: (Long) -> Unit,
+    onGoBrowse: () -> Unit,
+    onOpenUrlInBrowse: (String) -> Unit,
 ) {
-    val books by viewModel.books.collectAsStateWithLifecycle()
-    val checkingId by viewModel.checkingBookId.collectAsStateWithLifecycle()
-    val updateEvent by viewModel.updateEvent.collectAsStateWithLifecycle()
-    val context = LocalContext.current
+    val novels by viewModel.novels.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val statusFilter by viewModel.statusFilter.collectAsStateWithLifecycle()
+    val sortMode by viewModel.sortMode.collectAsStateWithLifecycle()
+    val checkProgress by viewModel.checkAllProgress.collectAsStateWithLifecycle()
+    val checkSummary by viewModel.checkAllSummary.collectAsStateWithLifecycle()
+
     val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
+    var searchExpanded by remember { mutableStateOf(false) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
 
-    var pendingDeleteBook by remember { mutableStateOf<LibraryBookEntity?>(null) }
-    var pendingChallengeBook by remember { mutableStateOf<LibraryBookEntity?>(null) }
+    val checkAllUpToDateMsg = stringResource(R.string.library_check_all_up_to_date)
+    val openBrowserAction = stringResource(R.string.browse_solve_in_browser)
 
-    val captchaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val book = pendingChallengeBook
-        pendingChallengeBook = null
-        if (result.resultCode == Activity.RESULT_OK && book != null) {
-            viewModel.checkForNewChapters(book)
-        }
-    }
-
-    val noReaderText = stringResource(R.string.library_no_reader)
-    val fileMissingText = stringResource(R.string.library_file_missing)
-    val shareChooserTitle = stringResource(R.string.library_share_chooser)
-    val noInternetText = stringResource(R.string.error_no_internet)
-    val downloadNewText = stringResource(R.string.library_download_new)
-
-    LaunchedEffect(updateEvent) {
-        val event = updateEvent ?: return@LaunchedEffect
-        viewModel.consumeUpdateEvent()
-        when (event) {
-            is UpdateCheckEvent.UpToDate -> {
-                snackbarHostState.showSnackbar(
-                    context.getString(R.string.library_up_to_date, event.bookTitle, event.totalChapters)
-                )
-            }
-            is UpdateCheckEvent.NewChaptersFound -> {
+    LaunchedEffect(checkSummary) {
+        val summary = checkSummary ?: return@LaunchedEffect
+        viewModel.consumeCheckAllSummary()
+        when {
+            summary.challengeUrl != null -> {
                 val res = snackbarHostState.showSnackbar(
-                    message = context.getString(
-                        R.string.library_new_chapters_found,
-                        event.newCount,
-                        event.book.title,
-                        event.fromChapter,
-                        event.toChapter,
-                    ),
-                    actionLabel = downloadNewText,
+                    message = "Security check appeared while checking ${summary.challengeNovelTitle.orEmpty()}. Open Browse to continue.",
+                    actionLabel = openBrowserAction,
                     duration = SnackbarDuration.Long,
                 )
                 if (res == SnackbarResult.ActionPerformed) {
-                    viewModel.downloadNewChapters(event.book, event.fromChapter, event.toChapter)
-                    onNavigateToDownloads()
+                    onOpenUrlInBrowse(summary.challengeUrl)
                 }
             }
-            is UpdateCheckEvent.ChallengeNeeded -> {
-                pendingChallengeBook = event.book
-                captchaLauncher.launch(CaptchaActivity.createIntent(context, event.url))
-            }
-            UpdateCheckEvent.NoInternet -> {
-                snackbarHostState.showSnackbar(noInternetText)
-            }
-            is UpdateCheckEvent.Failed -> {
+            summary.totalNewChapters > 0 -> {
                 snackbarHostState.showSnackbar(
-                    context.getString(R.string.library_check_failed, event.message)
+                    message = "Found ${summary.totalNewChapters} new chapter(s) across ${summary.novelsWithUpdates} novel(s).",
+                    duration = SnackbarDuration.Short,
                 )
             }
+            else -> {
+                snackbarHostState.showSnackbar(checkAllUpToDateMsg)
+            }
         }
-    }
-
-    fun openBook(book: LibraryBookEntity) {
-        if (!viewModel.epubExists(book.fileUri)) {
-            scope.launch { snackbarHostState.showSnackbar(fileMissingText) }
-            return
-        }
-        try {
-            context.startActivity(epubStorage.createOpenIntent(book.fileUri))
-        } catch (_: ActivityNotFoundException) {
-            scope.launch { snackbarHostState.showSnackbar(noReaderText) }
-        }
-    }
-
-    fun shareBook(book: LibraryBookEntity) {
-        if (!viewModel.epubExists(book.fileUri)) {
-            scope.launch { snackbarHostState.showSnackbar(fileMissingText) }
-            return
-        }
-        val intent = Intent.createChooser(
-            epubStorage.createShareIntent(book.fileUri, book.title),
-            shareChooserTitle,
-        )
-        context.startActivity(intent)
     }
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = stringResource(R.string.library_title),
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
-                },
-            )
+            Column {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = stringResource(R.string.library_title),
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                    },
+                    actions = {
+                        IconButton(onClick = { searchExpanded = !searchExpanded }) {
+                            Icon(
+                                imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                                contentDescription = stringResource(R.string.library_search),
+                            )
+                        }
+                        IconButton(
+                            onClick = viewModel::checkAllForUpdates,
+                            enabled = checkProgress == null,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = stringResource(R.string.library_check_all),
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { sortMenuExpanded = true }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                    contentDescription = stringResource(R.string.library_sort),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false },
+                            ) {
+                                LibrarySort.entries.forEach { mode ->
+                                    val label = when (mode) {
+                                        LibrarySort.RECENTLY_READ -> stringResource(R.string.library_sort_recent_read)
+                                        LibrarySort.RECENTLY_UPDATED -> stringResource(R.string.library_sort_recent_updated)
+                                        LibrarySort.TITLE -> stringResource(R.string.library_sort_title)
+                                        LibrarySort.NEW_CHAPTERS -> stringResource(R.string.library_sort_new)
+                                    }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (mode == sortMode) "• $label" else label,
+                                                color = if (mode == sortMode) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        },
+                                        onClick = {
+                                            sortMenuExpanded = false
+                                            viewModel.onSortChanged(mode)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    },
+                )
+                if (checkProgress != null) {
+                    val p = checkProgress!!
+                    if (p.total > 0) {
+                        LinearProgressIndicator(
+                            progress = { p.checked.toFloat() / p.total.coerceAtLeast(1) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
-        if (books.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.Center,
-            ) {
-                EmptyStateCard(
-                    icon = Icons.Rounded.AutoStories,
-                    title = stringResource(R.string.library_empty_title),
-                    body = stringResource(R.string.library_empty_body),
-                    actionLabel = stringResource(R.string.downloads_go_home),
-                    onAction = onGoHome,
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            if (searchExpanded) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = viewModel::onSearchQueryChanged,
+                    placeholder = { Text(stringResource(R.string.library_search_hint)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.onSearchQueryChanged("") }) {
+                                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.home_clear))
+                            }
+                        }
+                    },
                 )
             }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 156.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+
+            // Status Filter Chips
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(books, key = { it.id }) { book ->
-                    LibraryBookCard(
-                        book = book,
-                        isCheckingUpdates = checkingId == book.id,
-                        onOpen = { openBook(book) },
-                        onShare = { shareBook(book) },
-                        onCheckUpdates = { viewModel.checkForNewChapters(book) },
-                        onDelete = { pendingDeleteBook = book },
+                item {
+                    FilterChip(
+                        selected = statusFilter == null,
+                        onClick = { viewModel.onStatusFilterChanged(null) },
+                        label = { Text(stringResource(R.string.status_filter_all)) },
                     )
+                }
+                items(NovelStatus.entries) { status ->
+                    FilterChip(
+                        selected = statusFilter == status,
+                        onClick = { viewModel.onStatusFilterChanged(status) },
+                        label = { Text(novelStatusLabel(status)) },
+                    )
+                }
+            }
+
+            if (novels.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    EmptyStateCard(
+                        icon = Icons.Rounded.AutoStories,
+                        title = stringResource(R.string.library_empty_title),
+                        body = stringResource(R.string.library_empty_body),
+                        actionLabel = stringResource(R.string.downloads_go_home),
+                        onAction = onGoBrowse,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(novels, key = { it.novel.id }) { item ->
+                        TrackedNovelCard(
+                            item = item,
+                            onClick = { onOpenNovelDetail(item.novel.id) },
+                        )
+                    }
+                    item { Spacer(modifier = Modifier.height(16.dp)) }
                 }
             }
         }
     }
-
-    val deleteTarget = pendingDeleteBook
-    if (deleteTarget != null) {
-        AlertDialog(
-            onDismissRequest = { pendingDeleteBook = null },
-            title = { Text(stringResource(R.string.library_delete_title)) },
-            text = { Text(stringResource(R.string.library_delete_body, deleteTarget.title)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.deleteBook(deleteTarget)
-                        pendingDeleteBook = null
-                    },
-                ) {
-                    Text(
-                        text = stringResource(R.string.library_delete_confirm),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteBook = null }) {
-                    Text(stringResource(R.string.library_cancel))
-                }
-            },
-        )
-    }
 }
 
 @Composable
-private fun LibraryBookCard(
-    book: LibraryBookEntity,
-    isCheckingUpdates: Boolean,
-    onOpen: () -> Unit,
-    onShare: () -> Unit,
-    onCheckUpdates: () -> Unit,
-    onDelete: () -> Unit,
+private fun TrackedNovelCard(
+    item: TrackedNovelWithStats,
+    onClick: () -> Unit,
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
+    val novel = item.novel
+    val total = item.effectiveTotalChapters.coerceAtLeast(1)
+    val dlFraction = (item.downloadedCount.toFloat() / total).coerceIn(0f, 1f)
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -265,116 +280,96 @@ private fun LibraryBookCard(
         tonalElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen),
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                BookCoverImage(
-                    title = book.title,
-                    coverUrl = book.coverUrl,
-                    localPath = book.localCoverPath,
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BookCoverImage(
+                title = novel.title,
+                coverUrl = novel.coverUrl,
+                localPath = novel.localCoverPath,
+                modifier = Modifier.width(68.dp),
+                cornerRadius = 12.dp,
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 12.dp,
-                )
-                if (isCheckingUpdates) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(8.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier
-                                .padding(12.dp)
-                                .size(24.dp),
-                            strokeWidth = 2.5.dp,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Text(
+                        text = novel.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (novel.newChaptersCount > 0) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        StatusPill(
+                            text = stringResource(R.string.library_new_badge, novel.newChaptersCount),
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
-                        text = book.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = stringResource(R.string.downloads_range_badge, book.fromChapter, book.toChapter) +
-                            " · " + formatFileSize(book.fileSizeBytes),
-                        style = MaterialTheme.typography.labelSmall,
+                        text = novel.author.ifBlank { stringResource(R.string.home_author_unknown) },
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    StatusPill(
+                        text = novelStatusLabel(novel.status),
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
-                Box {
-                    IconButton(onClick = { menuExpanded = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = stringResource(R.string.library_more_options, book.title),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.library_open)) },
-                            leadingIcon = { Icon(Icons.Rounded.MenuBook, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onOpen()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.library_share)) },
-                            leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onShare()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.library_check_updates)) },
-                            leadingIcon = { Icon(Icons.Rounded.Update, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onCheckUpdates()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = stringResource(R.string.library_delete),
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Rounded.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onDelete()
-                            },
-                        )
-                    }
-                }
+                Text(
+                    text = stringResource(
+                        R.string.library_card_stats,
+                        item.downloadedCount,
+                        item.effectiveTotalChapters,
+                        item.readCount,
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+
+                LinearProgressIndicator(
+                    progress = { dlFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                )
             }
         }
     }
+}
+
+@Composable
+fun novelStatusLabel(status: NovelStatus): String = when (status) {
+    NovelStatus.READING -> stringResource(R.string.novel_status_reading)
+    NovelStatus.PLAN_TO_READ -> stringResource(R.string.novel_status_plan)
+    NovelStatus.COMPLETED -> stringResource(R.string.novel_status_completed)
+    NovelStatus.DROPPED -> stringResource(R.string.novel_status_dropped)
 }

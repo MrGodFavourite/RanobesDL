@@ -3,13 +3,9 @@ name: Build APK
 on:
   push:
     branches: [main, master]
-    tags: ['v*']
   pull_request:
     branches: [main, master]
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 jobs:
   build:
@@ -39,10 +35,3 @@ jobs:
         with:
           name: RanobesDL-apk
           path: RanobesDL.apk
-
-      # Pushing a tag like v2.0.0 also creates a GitHub Release with the APK attached.
-      - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: RanobesDL.apk

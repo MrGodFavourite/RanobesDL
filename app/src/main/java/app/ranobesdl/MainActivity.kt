@@ -91,7 +91,8 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_NAV_DEST = "extra_nav_dest"
-        val DEST_DOWNLOADS: String = AppDestination.DOWNLOADS.route
+        val DEST_BROWSE: String = AppDestination.BROWSE.route
         val DEST_LIBRARY: String = AppDestination.LIBRARY.route
+        val DEST_DOWNLOADS: String = AppDestination.DOWNLOADS.route
     }
 }

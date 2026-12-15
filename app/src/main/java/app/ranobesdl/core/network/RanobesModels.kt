@@ -14,10 +14,23 @@ data class NovelPreview(
     val listPagesCount: Int,
 )
 
+data class ListPageChapter(
+    val url: String,
+    val title: String,
+)
+
 data class ListPageResult(
     val links: List<String>,
     val pagesCount: Int,
     val totalChaptersHint: Int? = null,
+    val chapters: List<ListPageChapter> = links.map { ListPageChapter(url = it, title = "") },
+)
+
+data class ChapterPageLinks(
+    val novelUrl: String? = null,
+    val listUrl: String? = null,
+    val prevChapterUrl: String? = null,
+    val nextChapterUrl: String? = null,
 )
 
 /**

@@ -47,7 +47,11 @@ object RanobesParser {
         val isRanobesHost = host == "ranobes.top" || host.endsWith(".ranobes.top") ||
             host == "ranobes.net" || host.endsWith(".ranobes.net") ||
             host == "ranobes.com" || host.endsWith(".ranobes.com")
-        return isRanobesHost && (httpUrl.encodedPath.contains("/novels/") || httpUrl.encodedPath.contains("/chapters/"))
+        return isRanobesHost && (
+            httpUrl.encodedPath.contains("/novels/") ||
+                httpUrl.encodedPath.contains("/chapters/") ||
+                RanobesUrlClassifier.classify(normalized) == RanobesPageType.CHAPTER
+            )
     }
 
     fun isChallenge(body: String): Boolean =
@@ -108,18 +112,64 @@ object RanobesParser {
             val root = (JSONTokener(json.trimStart()).nextValue() as? JSONObject) ?: return null
             val arr = root.getJSONArray("chapters")
             val baseUrl = base.toHttpUrlOrNull()
-            val links = (0 until arr.length()).mapNotNull { i ->
-                val link = arr.getJSONObject(i).optString("link").takeIf { it.isNotBlank() }
+            val chapters = (0 until arr.length()).mapNotNull { i ->
+                val item = arr.getJSONObject(i)
+                val link = item.optString("link").takeIf { it.isNotBlank() }
                     ?: return@mapNotNull null
-                baseUrl?.resolve(link)?.toString() ?: link.takeIf { it.startsWith("http") }
+                val resolved = baseUrl?.resolve(link)?.toString()
+                    ?: link.takeIf { it.startsWith("http") }
+                    ?: return@mapNotNull null
+                val title = item.optString("title").trim()
+                ListPageChapter(url = resolved, title = title)
             }
+            val links = chapters.map { it.url }
             val pagesCount = root.optInt("pages_count", 1).coerceAtLeast(1)
             val countAll = root.optInt("count_all", 0).takeIf { it > 0 }
                 ?: if (pagesCount == 1) links.size else null
-            ListPageResult(links = links, pagesCount = pagesCount, totalChaptersHint = countAll)
+            ListPageResult(
+                links = links,
+                pagesCount = pagesCount,
+                totalChaptersHint = countAll,
+                chapters = chapters,
+            )
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Extracts parent novel URL, chapter list URL, and previous/next chapter links from a chapter page.
+     */
+    fun parseChapterPageLinks(html: String, baseUrl: String): ChapterPageLinks {
+        val doc = Jsoup.parse(html, baseUrl)
+        val prev = (doc.selectFirst("a#prev")
+            ?: doc.selectFirst("a[rel=prev]")
+            ?: doc.selectFirst(".chapter-nav a.prev"))
+            ?.absUrl("href")
+            ?.takeIf { it.startsWith("http") }
+
+        val next = (doc.selectFirst("a#next")
+            ?: doc.selectFirst("a[rel=next]")
+            ?: doc.selectFirst(".chapter-nav a.next"))
+            ?.absUrl("href")
+            ?.takeIf { it.startsWith("http") }
+
+        val novel = (doc.selectFirst(".speedbar a[href*=/novels/]")
+            ?: doc.selectFirst("a[href*=/novels/].story-link")
+            ?: doc.selectFirst("a[href*=/novels/]"))
+            ?.absUrl("href")
+            ?.takeIf { it.startsWith("http") }
+
+        val list = doc.selectFirst("a[href*=/chapters/]")
+            ?.absUrl("href")
+            ?.takeIf { it.startsWith("http") && !it.endsWith(".html", ignoreCase = true) }
+
+        return ChapterPageLinks(
+            novelUrl = novel,
+            listUrl = list,
+            prevChapterUrl = prev,
+            nextChapterUrl = next,
+        )
     }
 
     /**

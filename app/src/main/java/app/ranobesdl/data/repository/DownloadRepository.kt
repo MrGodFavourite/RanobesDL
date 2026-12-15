@@ -11,6 +11,7 @@ import app.ranobesdl.data.db.DownloadStatus
 import app.ranobesdl.data.db.LibraryBookEntity
 import app.ranobesdl.data.db.LibraryDao
 import app.ranobesdl.data.db.SkippedChapterEntity
+import app.ranobesdl.data.db.TrackedNovelEntity
 import app.ranobesdl.service.DownloadService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -58,19 +59,31 @@ class DownloadRepository(
         return id
     }
 
-    suspend fun enqueueRangeFromBook(book: LibraryBookEntity, fromChapter: Int, toChapter: Int): Long {
+    suspend fun enqueueNovelRange(
+        novel: TrackedNovelEntity,
+        fromChapter: Int,
+        toChapter: Int,
+        specificChapterNumbers: List<Int>? = null,
+    ): Long {
+        val sortedTargets = specificChapterNumbers?.filter { it > 0 }?.distinct()?.sorted()
+        val effectiveFrom = sortedTargets?.firstOrNull() ?: fromChapter
+        val effectiveTo = sortedTargets?.lastOrNull() ?: toChapter
+        val count = sortedTargets?.size ?: (effectiveTo - effectiveFrom + 1).coerceAtLeast(1)
+        val csv = sortedTargets?.joinToString(",")
+
         val id = downloadDao.insert(
             DownloadJobEntity(
-                novelUrl = book.novelUrl,
-                title = book.title,
-                author = book.author,
-                coverUrl = book.coverUrl,
-                listUrl = book.listUrl,
-                fromChapter = fromChapter,
-                toChapter = toChapter,
-                totalRemoteChapters = toChapter,
-                totalToDownload = (toChapter - fromChapter + 1).coerceAtLeast(1),
+                novelUrl = novel.novelUrl,
+                title = novel.title,
+                author = novel.author,
+                coverUrl = novel.coverUrl,
+                listUrl = novel.listUrl,
+                fromChapter = effectiveFrom,
+                toChapter = effectiveTo,
+                totalRemoteChapters = maxOf(novel.totalChaptersOnSite, effectiveTo),
+                totalToDownload = count,
                 status = DownloadStatus.QUEUED,
+                targetChapterNumbersCsv = csv,
             )
         )
         DownloadService.startQueue(context)
@@ -99,21 +112,9 @@ class DownloadRepository(
     }
 
     suspend fun retrySkippedAndRebuild(jobId: Long) {
-        // Cached chapters load instantly from ChapterCache; only skipped chapters are re-fetched
         downloadDao.clearSkippedForJob(jobId)
         downloadDao.updateStatus(jobId, DownloadStatus.QUEUED, error = null, captchaUrl = null)
         DownloadService.startQueue(context)
-    }
-
-    suspend fun checkForNewChapters(book: LibraryBookEntity): Int = withContext(Dispatchers.IO) {
-        val preview = ranobesClient.fetchNovelPreview(book.novelUrl)
-        libraryDao.updateTotalChapters(book.id, preview.totalChapters)
-        preview.totalChapters
-    }
-
-    suspend fun deleteLibraryBook(book: LibraryBookEntity) = withContext(Dispatchers.IO) {
-        epubStorage.deleteFile(book.fileUri)
-        libraryDao.deleteById(book.id)
     }
 
     fun epubExists(uri: String): Boolean = epubStorage.exists(uri)

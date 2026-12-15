@@ -16,6 +16,7 @@ import app.ranobesdl.core.network.CaptchaCancelled
 import app.ranobesdl.core.network.ChallengeException
 import app.ranobesdl.core.network.ChapterContent
 import app.ranobesdl.core.network.EmbeddedImage
+import app.ranobesdl.core.network.ListPageChapter
 import app.ranobesdl.core.network.NoInternetException
 import app.ranobesdl.core.network.NovelInfo
 import app.ranobesdl.core.network.RanobesParser
@@ -134,6 +135,7 @@ class DownloadService : Service() {
         val cache = container.chapterCache
         val client = container.ranobesClient
         val storage = container.epubStorage
+        val tracker = container.trackerRepository
         val settings = container.settingsRepository.current()
         val jobId = initialJob.id
 
@@ -149,18 +151,49 @@ class DownloadService : Service() {
                 indeterminate = true,
             )
 
-            // 1. Fetch chapter URLs across all list pages
-            val urls = fetchAllChapterUrls(
+            // 1. Fetch chronological chapter list and reconcile into the Novel Tracker by URL
+            val remoteChapters = fetchAllChapters(
                 jobId = jobId,
                 novelTitle = initialJob.title,
                 listUrl = initialJob.listUrl,
                 delayMs = settings.requestDelayMs,
             )
-            if (urls.isEmpty()) throw IOException(getString(R.string.error_no_chapters))
+            if (remoteChapters.isEmpty()) throw IOException(getString(R.string.error_no_chapters))
 
-            val from = initialJob.fromChapter.coerceAtLeast(1)
-            val last = initialJob.toChapter.coerceAtMost(urls.size).coerceAtLeast(from)
-            val totalCount = last - from + 1
+            val novelInfo = NovelInfo(
+                url = initialJob.novelUrl,
+                title = initialJob.title,
+                author = initialJob.author,
+                coverUrl = initialJob.coverUrl,
+                listUrl = initialJob.listUrl,
+            )
+            val trackedNovel = tracker.ensureTrackedNovel(
+                info = novelInfo,
+                totalChapters = remoteChapters.size,
+            )
+            tracker.reconcileChapterList(
+                novelId = trackedNovel.id,
+                novelTitle = initialJob.title,
+                chronologicalChapters = remoteChapters,
+                markNewlyDiscovered = false,
+            )
+
+            val explicitTargets = initialJob.targetChapterNumbersCsv
+                ?.split(",")
+                ?.mapNotNull { it.trim().toIntOrNull() }
+                ?.filter { it in 1..remoteChapters.size }
+                ?.distinct()
+                ?.sorted()
+                ?.takeIf { it.isNotEmpty() }
+
+            val targetNumbers: List<Int> = explicitTargets ?: run {
+                val from = initialJob.fromChapter.coerceAtLeast(1)
+                val last = initialJob.toChapter.coerceAtMost(remoteChapters.size).coerceAtLeast(from)
+                (from..last).toList()
+            }
+            val from = targetNumbers.first()
+            val last = targetNumbers.last()
+            val totalCount = targetNumbers.size
 
             dao.clearSkippedForJob(jobId)
             dao.updateStatus(jobId, DownloadStatus.DOWNLOADING)
@@ -172,12 +205,11 @@ class DownloadService : Service() {
             var networkFetchedCount = 0
             var totalNetworkMs = 0L
 
-            // 2. Download chapters with cache resume, inline images, and skipped-chapter tracking
-            for (n in from..last) {
+            // 2. Download chapters with cache resume, inline images, and tracker sync
+            targetNumbers.forEachIndexed { doneIndex, chapterNum ->
                 if (pauseRequestedForJobId == jobId || cancelRequestedForJobId == jobId) {
                     throw CancellationException()
                 }
-                val doneIndex = n - from
                 val remaining = totalCount - doneIndex
                 val etaSec = if (networkFetchedCount > 0) {
                     ((totalNetworkMs / networkFetchedCount) * remaining) / 1000L
@@ -203,9 +235,16 @@ class DownloadService : Service() {
                     indeterminate = false,
                 )
 
-                val chapterUrl = urls[n - 1]
-                val cached = cache.readChapter(initialJob.title, chapterUrl, n)
+                val remoteItem = remoteChapters[chapterNum - 1]
+                val chapterUrl = remoteItem.url
+                val cached = cache.readChapter(initialJob.title, chapterUrl, chapterNum)
                 val chapter = if (cached != null) {
+                    tracker.markChapterDownloaded(
+                        novelId = trackedNovel.id,
+                        chapterUrl = chapterUrl,
+                        chapterNumber = chapterNum,
+                        title = cached.title.ifBlank { remoteItem.title },
+                    )
                     cached
                 } else {
                     val startMs = System.currentTimeMillis()
@@ -216,33 +255,43 @@ class DownloadService : Service() {
                             throw e
                         }
                         skippedCount++
+                        val reason = e.message ?: "Network error"
                         dao.insertSkipped(
                             SkippedChapterEntity(
                                 jobId = jobId,
-                                chapterNumber = n,
+                                chapterNumber = chapterNum,
                                 chapterUrl = chapterUrl,
-                                reason = e.message ?: "Network error",
+                                reason = reason,
                             )
                         )
-                        continue
+                        tracker.markChapterFailed(trackedNovel.id, chapterUrl, chapterNum, reason)
+                        return@forEachIndexed
                     }
                     totalNetworkMs += (System.currentTimeMillis() - startMs).coerceAtLeast(200L)
                     networkFetchedCount++
 
-                    val parsed = RanobesParser.parseChapter(html, chapterUrl)?.copy(number = n)
+                    val parsed = RanobesParser.parseChapter(html, chapterUrl)?.copy(number = chapterNum)
                     if (parsed == null) {
                         skippedCount++
+                        val reason = "Empty or unreadable chapter body"
                         dao.insertSkipped(
                             SkippedChapterEntity(
                                 jobId = jobId,
-                                chapterNumber = n,
+                                chapterNumber = chapterNum,
                                 chapterUrl = chapterUrl,
-                                reason = "Empty or unreadable chapter body",
+                                reason = reason,
                             )
                         )
-                        continue
+                        tracker.markChapterFailed(trackedNovel.id, chapterUrl, chapterNum, reason)
+                        return@forEachIndexed
                     }
                     cache.writeChapter(initialJob.title, chapterUrl, parsed)
+                    tracker.markChapterDownloaded(
+                        novelId = trackedNovel.id,
+                        chapterUrl = chapterUrl,
+                        chapterNumber = chapterNum,
+                        title = parsed.title.ifBlank { remoteItem.title },
+                    )
                     parsed
                 }
 
@@ -286,14 +335,9 @@ class DownloadService : Service() {
 
             val coverPair = initialJob.coverUrl?.let { client.bytes(it, referer = initialJob.novelUrl) }
             val localCoverPath = coverPair?.let { cache.saveCoverLocally(initialJob.title, it.first, it.second) }
-
-            val novelInfo = NovelInfo(
-                url = initialJob.novelUrl,
-                title = initialJob.title,
-                author = initialJob.author,
-                coverUrl = initialJob.coverUrl,
-                listUrl = initialJob.listUrl,
-            )
+            if (localCoverPath != null) {
+                tracker.ensureTrackedNovel(novelInfo, remoteChapters.size, localCoverPath)
+            }
 
             val suggestedName = "${EpubBuilder.slug(initialJob.title)}_${from}-${last}.epub"
             val saved = storage.saveEpub(
@@ -323,6 +367,17 @@ class DownloadService : Service() {
             )
             dao.update(completedJob)
 
+            val locationLabel = settings.saveFolderLabel ?: getString(R.string.settings_save_folder_default)
+            tracker.recordGeneratedEpub(
+                novelId = trackedNovel.id,
+                fromChapter = from,
+                toChapter = last,
+                fileUri = saved.uri,
+                fileName = saved.displayName,
+                fileSizeBytes = saved.sizeBytes,
+                locationLabel = locationLabel,
+            )
+
             container.libraryDao.insert(
                 LibraryBookEntity(
                     novelUrl = initialJob.novelUrl,
@@ -333,7 +388,7 @@ class DownloadService : Service() {
                     localCoverPath = localCoverPath,
                     fromChapter = from,
                     toChapter = last,
-                    totalChaptersOnSite = urls.size,
+                    totalChaptersOnSite = remoteChapters.size,
                     fileUri = saved.uri,
                     fileName = saved.displayName,
                     fileSizeBytes = saved.sizeBytes,
@@ -368,18 +423,18 @@ class DownloadService : Service() {
         }
     }
 
-    private suspend fun fetchAllChapterUrls(
+    private suspend fun fetchAllChapters(
         jobId: Long,
         novelTitle: String,
         listUrl: String,
         delayMs: Long,
-    ): List<String> {
+    ): List<ListPageChapter> {
         val base = listUrl.trimEnd('/')
         val firstHtml = fetchWithRetry(jobId, novelTitle, "$base/", delayMs)
         val firstPage = RanobesParser.parseListPage(firstHtml, "$base/")
             ?: throw IOException("Chapter list not readable")
 
-        val perPage = mutableListOf(firstPage.links)
+        val perPage = mutableListOf(firstPage.chapters)
         for (p in 2..firstPage.pagesCount) {
             if (pauseRequestedForJobId == jobId || cancelRequestedForJobId == jobId) {
                 throw CancellationException()
@@ -395,12 +450,12 @@ class DownloadService : Service() {
             val pageHtml = fetchWithRetry(jobId, novelTitle, "$base/page/$p/", delayMs)
             val parsed = RanobesParser.parseListPage(pageHtml, "$base/page/$p/")
                 ?: throw IOException("List page $p not readable")
-            perPage += parsed.links
+            perPage += parsed.chapters
         }
 
         // Page 1 = newest chapters, last page = oldest; rows within each page are newest-first
         val seen = HashSet<String>()
-        return perPage.asReversed().flatMap { it.asReversed() }.filter { seen.add(it) }
+        return perPage.asReversed().flatMap { it.asReversed() }.filter { seen.add(it.url) }
     }
 
     private suspend fun fetchWithRetry(

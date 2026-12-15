@@ -14,6 +14,13 @@ class Converters {
     @TypeConverter
     fun toStatus(value: String): DownloadStatus =
         runCatching { DownloadStatus.valueOf(value) }.getOrDefault(DownloadStatus.FAILED)
+
+    @TypeConverter
+    fun fromNovelStatus(status: NovelStatus): String = status.name
+
+    @TypeConverter
+    fun toNovelStatus(value: String): NovelStatus =
+        runCatching { NovelStatus.valueOf(value) }.getOrDefault(NovelStatus.READING)
 }
 
 @Database(
@@ -21,14 +28,19 @@ class Converters {
         DownloadJobEntity::class,
         SkippedChapterEntity::class,
         LibraryBookEntity::class,
+        TrackedNovelEntity::class,
+        TrackedChapterEntity::class,
+        NovelEpubEntity::class,
+        ReaderBookmarkEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun downloadDao(): DownloadDao
     abstract fun libraryDao(): LibraryDao
+    abstract fun trackerDao(): TrackerDao
 
     companion object {
         fun build(context: Context): AppDatabase =
@@ -36,6 +48,8 @@ abstract class AppDatabase : RoomDatabase() {
                 context.applicationContext,
                 AppDatabase::class.java,
                 "ranobes_dl.db",
-            ).fallbackToDestructiveMigration().build()
+            )
+                .addMigrations(DatabaseMigrations.MIGRATION_1_2)
+                .build()
     }
 }

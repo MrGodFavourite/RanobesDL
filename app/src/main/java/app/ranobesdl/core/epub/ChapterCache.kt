@@ -28,6 +28,26 @@ class ChapterCache(context: Context) {
             .joinToString("") { "%02x".format(it) }
             .take(20)
 
+    fun hasChapter(novelTitle: String, chapterUrl: String): Boolean {
+        val dir = File(rootDir, EpubBuilder.slug(novelTitle))
+        if (!dir.exists()) return false
+        val key = cacheKey(chapterUrl)
+        return File(dir, "$key.json").exists() || File(dir, "$key.txt").exists()
+    }
+
+    /**
+     * Returns all cached SHA-1 chapter keys present on disk for [novelTitle].
+     */
+    fun listCachedKeys(novelTitle: String): Set<String> {
+        val dir = File(rootDir, EpubBuilder.slug(novelTitle))
+        if (!dir.exists()) return emptySet()
+        return dir.listFiles()
+            ?.filter { it.isFile && (it.extension == "json" || it.extension == "txt") }
+            ?.map { it.nameWithoutExtension }
+            ?.toSet()
+            .orEmpty()
+    }
+
     fun readChapter(novelTitle: String, chapterUrl: String, chapterNumber: Int): ChapterContent? {
         val dir = novelDir(novelTitle)
         val key = cacheKey(chapterUrl)
