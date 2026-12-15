@@ -8,6 +8,13 @@
   An Android Material 3 app for browsing Ranobes, reading and listening with Text-to-Speech, tracking novels, and archiving clean offline EPUB 3.0 books.
 </p>
 
+# RanobesDL (Ranobes DL)
+
+An Android app to browse Ranobes, download light novels as EPUB, and read offline with built-in text-to-speech (TTS).
+
+- **GitHub Repository:** https://github.com/MrGodFavourite/RanobesDL
+- **Download Latest APK:** https://github.com/MrGodFavourite/RanobesDL/releases
+
 ## Features
 
 - **Built-in Browser (`Browse`)** — Mobile WebView sharing cookies and User-Agent directly with the downloader, with Back/Forward/Refresh/Home, pull-to-refresh, last-page persistence, manual in-page security checks, and contextual **Download** and **Read here** floating buttons.
