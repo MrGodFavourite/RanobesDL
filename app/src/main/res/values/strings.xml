@@ -132,6 +132,7 @@
     <string name="status_waiting_captcha">Security check needed</string>
     <string name="status_rate_limited">Rate limited, waiting…</string>
     <string name="status_rate_limited_seconds">Rate limited, waiting %1$ds…</string>
+    <string name="status_waiting_network">Waiting for network…</string>
     <string name="status_paused">Paused</string>
     <string name="status_completed">Completed</string>
     <string name="status_failed">Failed</string>

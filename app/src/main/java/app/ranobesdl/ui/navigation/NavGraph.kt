@@ -89,6 +89,7 @@ fun RanobesNavHost(
         factory = BrowseViewModel.Factory(
             application = application,
             settingsRepository = container.settingsRepository,
+            ranobesClient = container.ranobesClient,
         )
     )
     val libraryViewModel: LibraryViewModel = viewModel(

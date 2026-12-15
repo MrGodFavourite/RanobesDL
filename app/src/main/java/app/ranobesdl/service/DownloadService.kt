@@ -29,11 +29,13 @@ import app.ranobesdl.data.db.DownloadStatus
 import app.ranobesdl.data.db.LibraryBookEntity
 import app.ranobesdl.data.db.SkippedChapterEntity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -523,6 +525,39 @@ class DownloadService : Service() {
         }
     }
 
+    private enum class CaptchaWaitOutcome {
+        SOLVED,
+        CANCELLED,
+        NEW_NETWORK,
+    }
+
+    private suspend fun awaitCaptchaOrNewNetwork(
+        jobId: Long,
+        genBefore: Long,
+    ): CaptchaWaitOutcome = coroutineScope {
+        val result = CompletableDeferred<CaptchaWaitOutcome>()
+        val captchaJob = launch {
+            val solved = DownloadCoordinator.awaitCaptcha(jobId)
+            result.complete(if (solved) CaptchaWaitOutcome.SOLVED else CaptchaWaitOutcome.CANCELLED)
+        }
+        val networkJob = launch {
+            val switched = container.ranobesClient.awaitNewNetwork(
+                sinceGeneration = genBefore,
+                timeoutMs = 24L * 60L * 60L * 1000L,
+            )
+            if (switched) {
+                result.complete(CaptchaWaitOutcome.NEW_NETWORK)
+                DownloadCoordinator.cancelAllForJob(jobId)
+            }
+        }
+        try {
+            result.await()
+        } finally {
+            captchaJob.cancel()
+            networkJob.cancel()
+        }
+    }
+
     private suspend fun fetchWithRetry(
         jobId: Long,
         novelTitle: String,
@@ -534,15 +569,38 @@ class DownloadService : Service() {
         val client = container.ranobesClient
         var captchaTries = 0
         var rateTries = 0
+        var reconnectTries = 0
 
         while (true) {
             if (pauseRequestedForJobId == jobId || cancelRequestedForJobId == jobId) {
                 throw CancellationException()
             }
+            val genBefore = client.networkGeneration.value
             try {
                 val body = client.get(url)
                 delay(delayMs)
                 return body
+            } catch (e: NoInternetException) {
+                if (++reconnectTries > 3) throw e
+                val waitingText = getString(R.string.status_waiting_network)
+                dao.updateStatus(
+                    id = jobId,
+                    status = DownloadStatus.RATE_LIMITED,
+                    detail = waitingText,
+                )
+                updateForegroundNotification(
+                    jobId = jobId,
+                    title = novelTitle,
+                    text = waitingText,
+                    progress = 0,
+                    max = 0,
+                    indeterminate = true,
+                )
+                val backOnline = client.awaitOnline(timeoutMs = 45_000L)
+                if (!backOnline) throw e
+                rateTries = 0
+                captchaTries = 0
+                dao.updateStatus(jobId, restoreStatus, detail = null)
             } catch (e: ChallengeException) {
                 if (++captchaTries > 3) {
                     throw IOException("Still blocked after 3 security checks")
@@ -563,10 +621,19 @@ class DownloadService : Service() {
                     indeterminate = true,
                 )
                 DownloadNotifications.postCaptchaAlert(this, jobId, novelTitle, e.url)
-                val solved = DownloadCoordinator.awaitCaptcha(jobId)
+                val outcome = awaitCaptchaOrNewNetwork(jobId, genBefore)
                 DownloadNotifications.clearJobAlert(this, jobId)
-                if (!solved) throw CaptchaCancelled()
-                dao.updateStatus(jobId, restoreStatus, detail = null, captchaUrl = null)
+                when (outcome) {
+                    CaptchaWaitOutcome.NEW_NETWORK -> {
+                        captchaTries = 0
+                        rateTries = 0
+                        dao.updateStatus(jobId, restoreStatus, detail = null, captchaUrl = null)
+                    }
+                    CaptchaWaitOutcome.SOLVED -> {
+                        dao.updateStatus(jobId, restoreStatus, detail = null, captchaUrl = null)
+                    }
+                    CaptchaWaitOutcome.CANCELLED -> throw CaptchaCancelled()
+                }
             } catch (e: RateLimitException) {
                 if (++rateTries > 5) {
                     throw IOException(getString(R.string.error_rate_limited))
@@ -586,7 +653,11 @@ class DownloadService : Service() {
                     max = 0,
                     indeterminate = true,
                 )
-                delay(waitSec * 1000L)
+                val switchedNetwork = client.awaitNewNetwork(genBefore, waitSec * 1000L)
+                if (switchedNetwork) {
+                    rateTries = 0
+                    captchaTries = 0
+                }
                 dao.updateStatus(jobId, restoreStatus, detail = null)
             }
         }

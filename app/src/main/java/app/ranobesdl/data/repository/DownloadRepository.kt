@@ -95,6 +95,7 @@ class DownloadRepository(
     }
 
     suspend fun resumeOrRetryDownload(jobId: Long) {
+        ranobesClient.evictConnections()
         downloadDao.updateStatus(jobId, DownloadStatus.QUEUED, error = null, captchaUrl = null)
         DownloadService.startQueue(context)
     }
@@ -112,6 +113,7 @@ class DownloadRepository(
     }
 
     suspend fun retrySkippedAndRebuild(jobId: Long) {
+        ranobesClient.evictConnections()
         downloadDao.clearSkippedForJob(jobId)
         downloadDao.updateStatus(jobId, DownloadStatus.QUEUED, error = null, captchaUrl = null)
         DownloadService.startQueue(context)

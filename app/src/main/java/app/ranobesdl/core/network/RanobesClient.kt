@@ -2,9 +2,17 @@ package app.ranobesdl.core.network
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.webkit.CookieManager
 import android.webkit.WebSettings
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -15,6 +23,8 @@ import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Provides a single consistent User-Agent for both OkHttp and WebViews,
@@ -35,12 +45,33 @@ object UserAgentProvider {
 class WebViewCookieJar : CookieJar {
     private val cm get() = CookieManager.getInstance()
 
+    @Volatile
+    private var clearingUntilMs: Long = 0L
+
+    /**
+     * Clears all stored WebView/OkHttp cookies (including HttpOnly IP-bound clearance cookies
+     * such as cf_clearance) without blocking the calling thread.
+     */
+    fun clearAll() {
+        clearingUntilMs = System.currentTimeMillis() + 500L
+        runCatching {
+            val manager = cm
+            manager.removeAllCookies {
+                clearingUntilMs = 0L
+                runCatching { manager.flush() }
+            }
+            manager.flush()
+        }
+    }
+
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (System.currentTimeMillis() < clearingUntilMs) return
         cookies.forEach { cm.setCookie(url.toString(), it.toString()) }
         cm.flush()
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        if (System.currentTimeMillis() < clearingUntilMs) return emptyList()
         val raw = cm.getCookie(url.toString()) ?: return emptyList()
         return raw.split(";").mapNotNull { Cookie.parse(url, it.trim()) }
     }
@@ -50,8 +81,10 @@ class RanobesClient(
     private val context: Context,
     val userAgent: String = UserAgentProvider.get(context),
 ) {
+    private val cookieJar = WebViewCookieJar()
+
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .cookieJar(WebViewCookieJar())
+        .cookieJar(cookieJar)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -66,6 +99,124 @@ class RanobesClient(
         }
         .build()
 
+    private val _networkGeneration = MutableStateFlow(0L)
+    val networkGeneration: StateFlow<Long> = _networkGeneration.asStateFlow()
+
+    private val _isConnected = MutableStateFlow(true)
+    val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+    private val initialNetworkRecorded = AtomicBoolean(false)
+    private val sawNetworkLoss = AtomicBoolean(false)
+    private val lastNetworkHandle = AtomicLong(-1L)
+
+    @Volatile
+    private var lastLinkAddresses: Set<String> = emptySet()
+
+    init {
+        _isConnected.value = isOnline()
+        registerNetworkMonitor()
+    }
+
+    private fun registerNetworkMonitor() {
+        runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    _isConnected.value = true
+                    val handle = network.networkHandle
+                    val prevHandle = lastNetworkHandle.getAndSet(handle)
+                    val lostBefore = sawNetworkLoss.getAndSet(false)
+                    if (!initialNetworkRecorded.compareAndSet(false, true)) {
+                        if (lostBefore || (prevHandle != -1L && prevHandle != handle)) {
+                            resetSession(clearCookies = true)
+                        }
+                    }
+                }
+
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    networkCapabilities: NetworkCapabilities,
+                ) {
+                    _isConnected.value =
+                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                }
+
+                override fun onLinkPropertiesChanged(
+                    network: Network,
+                    linkProperties: LinkProperties,
+                ) {
+                    val addresses = linkProperties.linkAddresses
+                        .mapNotNull { it.address?.hostAddress }
+                        .toSet()
+                    if (addresses.isEmpty()) return
+                    val previous = lastLinkAddresses
+                    lastLinkAddresses = addresses
+                    if (previous.isNotEmpty() && previous != addresses) {
+                        resetSession(clearCookies = true)
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    sawNetworkLoss.set(true)
+                    _isConnected.value = isOnline()
+                    evictConnections()
+                }
+            })
+        }
+    }
+
+    /** Drops all pooled TCP/TLS sockets so the next request connects over the active IP/network. */
+    fun evictConnections() {
+        runCatching { okHttpClient.connectionPool.evictAll() }
+    }
+
+    /**
+     * Resets pooled connections and clears IP-bound cookies (e.g. after toggling Airplane Mode
+     * to get a new SIM IP), then bumps [networkGeneration] so active screens and downloads retry.
+     */
+    fun resetSession(clearCookies: Boolean = true) {
+        evictConnections()
+        if (clearCookies) {
+            cookieJar.clearAll()
+        }
+        _networkGeneration.value = _networkGeneration.value + 1L
+    }
+
+    /**
+     * Suspends until the device switches to a new network/IP (generation > [sinceGeneration])
+     * and has internet connectivity, or returns false if [timeoutMs] elapses first.
+     */
+    suspend fun awaitNewNetwork(sinceGeneration: Long, timeoutMs: Long): Boolean {
+        val changed = withTimeoutOrNull(timeoutMs) {
+            networkGeneration.first { it > sinceGeneration }
+            if (!isOnline()) {
+                isConnected.first { it && isOnline() }
+            }
+            true
+        } ?: false
+        if (changed) {
+            delay(1500L)
+        }
+        return changed && isOnline()
+    }
+
+    /**
+     * Suspends until the device regains internet connectivity (e.g. after toggling Airplane Mode),
+     * or returns false if [timeoutMs] elapses while still offline.
+     */
+    suspend fun awaitOnline(timeoutMs: Long): Boolean {
+        if (isOnline()) return true
+        val reconnected = withTimeoutOrNull(timeoutMs) {
+            isConnected.first { it && isOnline() }
+            true
+        } ?: false
+        if (reconnected) {
+            delay(1500L)
+        }
+        return reconnected && isOnline()
+    }
+
     fun isOnline(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return true
@@ -77,6 +228,21 @@ class RanobesClient(
     /** Blocking; call from Dispatchers.IO. */
     fun get(url: String): String {
         if (!isOnline()) throw NoInternetException()
+        val genBefore = _networkGeneration.value
+        try {
+            return executeGetOnce(url)
+        } catch (e: IOException) {
+            if (e is NoInternetException) throw e
+            if (!isOnline()) throw NoInternetException(e)
+            if (_networkGeneration.value != genBefore) {
+                evictConnections()
+                return executeGetOnce(url)
+            }
+            throw e
+        }
+    }
+
+    private fun executeGetOnce(url: String): String {
         try {
             okHttpClient.newCall(Request.Builder().url(url).build()).execute().use { r ->
                 val body = r.body?.string().orEmpty()

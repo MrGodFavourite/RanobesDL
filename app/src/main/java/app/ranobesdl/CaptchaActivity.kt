@@ -42,10 +42,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.lifecycleScope
 import app.ranobesdl.core.network.UserAgentProvider
 import app.ranobesdl.data.preferences.UserSettings
 import app.ranobesdl.service.DownloadCoordinator
 import app.ranobesdl.ui.theme.RanobesDLTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 
 /**
  * Displays the Ranobes security check in a WebView so the user can solve it manually (no bypass).
@@ -96,7 +100,22 @@ class CaptchaActivity : ComponentActivity() {
         }
         jobId = intent.getLongExtra(EXTRA_JOB_ID, -1L)
         val userAgent = intent.getStringExtra(EXTRA_UA) ?: UserAgentProvider.get(this)
-        val settingsRepo = (application as RanobesApp).container.settingsRepository
+        val container = (application as RanobesApp).container
+        val settingsRepo = container.settingsRepository
+        val ranobesClient = container.ranobesClient
+
+        // Automatically clear WebView cache and reload when the user toggles Airplane Mode for a new IP
+        lifecycleScope.launch {
+            ranobesClient.networkGeneration.drop(1).collect {
+                if (!finished) {
+                    delay(1200L)
+                    webView?.let { wv ->
+                        wv.clearCache(true)
+                        wv.loadUrl(url)
+                    }
+                }
+            }
+        }
 
         onBackPressedDispatcher.addCallback(
             this,
@@ -126,7 +145,15 @@ class CaptchaActivity : ComponentActivity() {
                                 }
                             },
                             actions = {
-                                IconButton(onClick = { webView?.reload() }) {
+                                IconButton(
+                                    onClick = {
+                                        ranobesClient.evictConnections()
+                                        webView?.let { wv ->
+                                            wv.clearCache(true)
+                                            wv.loadUrl(url)
+                                        }
+                                    },
+                                ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Refresh,
                                         contentDescription = stringResource(R.string.captcha_reload),
