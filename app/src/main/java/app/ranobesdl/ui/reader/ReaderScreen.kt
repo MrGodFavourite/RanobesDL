@@ -750,7 +750,7 @@ private fun PagedReaderBody(
             count += len
         }
         if (current.isNotEmpty()) result += current
-        if (result.isEmpty()) result += emptyList()
+        if (result.isEmpty()) result.add(emptyList())
         result
     }
 
