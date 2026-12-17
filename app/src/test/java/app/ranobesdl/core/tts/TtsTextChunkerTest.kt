@@ -30,4 +30,19 @@ class TtsTextChunkerTest {
         assertTrue(chunks.size >= 3)
         chunks.forEach { assertTrue(it.length <= 120) }
     }
+
+    @Test
+    fun splitIntoSentencesPreservesExactCharacterOffsets() {
+        val paragraph = "The sky darkened. Thunder rolled across the valley! Would they survive?"
+        val sentences = TtsTextChunker.splitIntoSentences(paragraph, blockIndex = 7, maxLength = 200)
+        assertEquals(3, sentences.size)
+
+        sentences.forEach { s ->
+            assertEquals(7, s.blockIndex)
+            assertTrue(s.startChar >= 0)
+            assertTrue(s.endChar > s.startChar)
+            assertTrue(s.endChar <= paragraph.length)
+            assertEquals(s.speakText, paragraph.substring(s.startChar, s.endChar).trim())
+        }
+    }
 }

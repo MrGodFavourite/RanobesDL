@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import app.ranobesdl.core.update.AppUpdateManager
+import app.ranobesdl.core.update.AppUpdateState
 import app.ranobesdl.data.preferences.SettingsRepository
 import app.ranobesdl.data.preferences.ThemeMode
 import app.ranobesdl.data.preferences.UserSettings
@@ -12,6 +14,7 @@ import app.ranobesdl.data.repository.BackupImportResult
 import app.ranobesdl.data.repository.CacheImportResult
 import app.ranobesdl.data.repository.DownloadRepository
 import app.ranobesdl.data.repository.TrackerRepository
+import app.ranobesdl.service.AppUpdateWorker
 import app.ranobesdl.service.UpdateCheckWorker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,10 +27,13 @@ class SettingsViewModel(
     private val settingsRepository: SettingsRepository,
     private val downloadRepository: DownloadRepository,
     private val trackerRepository: TrackerRepository,
+    val appUpdateManager: AppUpdateManager,
 ) : ViewModel() {
 
     val settings: StateFlow<UserSettings> = settingsRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSettings())
+
+    val updateState: StateFlow<AppUpdateState> = appUpdateManager.state
 
     private val _cacheBytes = MutableStateFlow(0L)
     val cacheBytes: StateFlow<Long> = _cacheBytes.asStateFlow()
@@ -73,6 +79,21 @@ class SettingsViewModel(
         }
     }
 
+    fun setAppUpdateAutoCheck(context: Context, enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAppUpdateAutoCheck(enabled)
+            AppUpdateWorker.syncSchedule(context, enabled)
+        }
+    }
+
+    fun setAppUpdateIncludePrereleases(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setAppUpdateIncludePrereleases(enabled) }
+    }
+
+    fun checkForAppUpdates() {
+        appUpdateManager.checkForUpdates(manual = true)
+    }
+
     fun importCachedChapters(onDone: (CacheImportResult) -> Unit) {
         viewModelScope.launch {
             val res = trackerRepository.importCachedChapters()
@@ -104,9 +125,10 @@ class SettingsViewModel(
         private val settingsRepository: SettingsRepository,
         private val downloadRepository: DownloadRepository,
         private val trackerRepository: TrackerRepository,
+        private val appUpdateManager: AppUpdateManager,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            SettingsViewModel(settingsRepository, downloadRepository, trackerRepository) as T
+            SettingsViewModel(settingsRepository, downloadRepository, trackerRepository, appUpdateManager) as T
     }
 }

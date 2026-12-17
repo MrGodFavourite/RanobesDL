@@ -13,8 +13,8 @@ android {
         applicationId = "app.ranobesdl"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "3.1.0"
+        versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 5
+        versionName = "3.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

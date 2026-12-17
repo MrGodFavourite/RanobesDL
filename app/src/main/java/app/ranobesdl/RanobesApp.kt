@@ -5,11 +5,13 @@ import app.ranobesdl.core.epub.ChapterCache
 import app.ranobesdl.core.epub.EpubReader
 import app.ranobesdl.core.epub.EpubStorage
 import app.ranobesdl.core.network.RanobesClient
+import app.ranobesdl.core.update.AppUpdateManager
 import app.ranobesdl.data.db.AppDatabase
 import app.ranobesdl.data.preferences.SettingsRepository
 import app.ranobesdl.data.repository.DownloadRepository
 import app.ranobesdl.data.repository.ReaderRepository
 import app.ranobesdl.data.repository.TrackerRepository
+import app.ranobesdl.service.AppUpdateWorker
 import app.ranobesdl.service.DownloadNotifications
 import app.ranobesdl.service.UpdateCheckWorker
 import coil.ImageLoader
@@ -33,6 +35,10 @@ class AppContainer(context: Application) {
     val epubStorage = EpubStorage(context)
     val epubReader = EpubReader(context)
     val ranobesClient = RanobesClient(context)
+    val appUpdateManager = AppUpdateManager(
+        context = context,
+        settingsRepository = settingsRepository,
+    )
 
     val downloadRepository = DownloadRepository(
         context = context,
@@ -74,8 +80,10 @@ class RanobesApp : Application(), ImageLoaderFactory {
         val interruptedMsg = getString(R.string.error_interrupted)
         appScope.launch {
             container.downloadDao.recoverInterruptedJobs(interruptedMsg)
+            container.appUpdateManager.cleanOldApks()
             val settings = container.settingsRepository.settingsFlow.first()
             UpdateCheckWorker.syncSchedule(this@RanobesApp, settings.dailyUpdateCheckEnabled)
+            AppUpdateWorker.syncSchedule(this@RanobesApp, settings.appUpdateAutoCheck)
         }
     }
 

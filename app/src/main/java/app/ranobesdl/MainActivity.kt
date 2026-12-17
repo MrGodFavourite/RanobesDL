@@ -124,5 +124,6 @@ class MainActivity : ComponentActivity() {
         val DEST_BROWSE: String = AppDestination.BROWSE.route
         val DEST_LIBRARY: String = AppDestination.LIBRARY.route
         val DEST_DOWNLOADS: String = AppDestination.DOWNLOADS.route
+        val DEST_SETTINGS: String = AppDestination.SETTINGS.route
     }
 }

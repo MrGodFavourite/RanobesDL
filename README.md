@@ -8,21 +8,32 @@
   An Android Material 3 app for browsing Ranobes, reading and listening with Text-to-Speech, tracking novels, and archiving clean offline EPUB 3.0 books.
 </p>
 
-# RanobesDL (Ranobes DL)
+# RanobesDL (Ranobes DL) — v3.2.0
 
-An Android app to browse Ranobes, download light novels as EPUB, and read offline with built-in text-to-speech (TTS).
+An Android app to browse Ranobes, download light novels as EPUB, and read offline with a QuickNovel-inspired OLED reader, background TTS, and built-in GitHub Releases auto-updater.
 
 - **GitHub Repository:** https://github.com/MrGodFavourite/RanobesDL
 - **Download Latest APK:** https://github.com/MrGodFavourite/RanobesDL/releases
 
 ## Features
 
-- **Built-in Browser (`Browse`)** — Mobile WebView sharing cookies and User-Agent directly with the downloader, with Back/Forward/Refresh/Home, pull-to-refresh, last-page persistence, manual in-page security checks, and contextual **Download** and **Read here** floating buttons.
-- **Editable Ad Blocking** — Blocks ad/tracker requests, pop-ups, ad redirects, and ad containers via an editable `adblock_rules.json` file with an on/off toggle, while keeping security checks and core Ranobes scripts unconditionally protected.
-- **Built-in Reader** — Reads cached chapters, saved EPUBs, and online chapters with Light/Sepia/Dark themes, Serif/Sans/Mono fonts, adjustable size/line spacing/margins, Scroll or Page mode, chapter list, bookmarks, and saved reading position.
-- **Background Text-to-Speech** — Prefers Google Speech Services (`com.google.android.tts`), chunks long paragraphs safely under engine limits, highlights and auto-scrolls to the spoken paragraph, and keeps playing with the screen off via notification, lock-screen, and headset controls, audio focus (pauses on calls), sleep timer, and auto-continue to the next chapter.
-- **Novel Tracking & Library** — Tracks downloaded chapter ranges (including gaps like `1–200, 251–300`), total/new/failed chapters, reading & TTS position, EPUB files with moved/deleted detection, and reading status (`Reading`, `Plan to read`, `Completed`, `Dropped`), with one-tap **Continue reading**, **Download new**, **Download missing**, and **Retry failed**.
-- **Updates & Data Safety** — Manual **Check all** and optional daily background check (`WorkManager`) with rate-limit/delay compliance, explicit Room `v1 → v2` migrations, URL-keyed chapter matching, local cache import, and JSON Library backup/restore.
+- **Native Browse & Novel Pages (`Browse`)** — Native Material 3 catalog with 2-column cover grid / list toggle, infinite scroll, title search, genre filters, lazy chapter list, and manual in-app security check (`CaptchaActivity`) sharing session cookies with the downloader.
+- **QuickNovel-Style Built-in Reader** — Pure black `#000000` OLED default surface with Serif typography, continuous multi-chapter vertical scroll (plus Page mode), selectable text (`SelectionContainer`), minimal 2-line dark top bar, thin bottom footer overlay (clock, optional chapter name, reading progress %, optional battery %), 4-icon bottom action bar (rotation lock, start TTS, chapters/bookmarks, settings), and a 3-tab Reader Settings sheet (`Text | General | Voice`).
+- **Background Text-to-Speech (`TtsService`)** — QuickNovel-style 4-button media bar (`Rewind | Stop | Pause/Play | Fast-Forward`; tap = prev/next sentence, long-press = prev/next chapter), rounded in-text spoken-line highlight that wraps cleanly across lines, tap-any-line to start TTS, smart auto-scroll that yields to manual scrolling, background next-chapter pre-fetching, sleep timer, and MediaStyle lock-screen/headset controls.
+- **OLED Themes & Material 3 Polish** — System, Light, Dark, **Red OLED** (`#000000` + `#E53935`/`#FF5252`), and **Purple OLED** (`#000000` + `#B388FF`/`#7C4DFF`) themes with flat OLED surfaces, crisp hairline borders, and a live palette preview in Settings.
+- **In-App Updater (GitHub Releases)** — Checks `MrGodFavourite/RanobesDL` releases on launch (throttled to 12 hours), once daily via `AppUpdateWorker`, or on demand in **Settings → About & Updates**. Renders Markdown release notes, selects the best ABI APK (`arm64-v8a`, `armeabi-v7a`, or `universal`), verifies file size and SHA-256 checksum, and installs via `FileProvider`.
+- **Novel Tracking, Library & Data Safety** — Tracks downloaded chapter ranges with gaps, reading & TTS position, EPUB files with moved/deleted detection, reading statuses, daily chapter update checks (`UpdateCheckWorker`), explicit Room `v1 → v2` migrations, local cache import, and JSON Library backup/restore.
+
+## In-Place Update Signing Note
+
+Android requires an updated APK to be signed with the **same signing key** as the currently installed app. Configure these GitHub Actions repository secrets before tagging a release so all releases share one consistent signing key:
+
+- `KEYSTORE_BASE64` — base64-encoded `.jks` / `.keystore` file
+- `KEYSTORE_PASSWORD`
+- `KEY_ALIAS`
+- `KEY_PASSWORD`
+
+If those secrets are not set, GitHub Actions falls back to the debug keystore and emits a workflow warning.
 
 ## Build Instructions
 
@@ -31,7 +42,7 @@ An Android app to browse Ranobes, download light novels as EPUB, and read offlin
   ```bash
   ./gradlew testDebugUnitTest assembleDebug
   ```
-- **Output APK:** `app/build/outputs/apk/debug/app-debug.apk`
+- **Output APKs:** `app/build/outputs/apk/debug/` (`arm64-v8a`, `armeabi-v7a`, and `universal`).
 
 ## Project Structure
 
@@ -47,24 +58,27 @@ app/src/main/java/app/ranobesdl/
 │   ├── network/                    # RanobesClient, RanobesParser, RanobesUrlClassifier
 │   ├── reader/                     # ChapterParagraphParser (XHTML -> ReaderBlock)
 │   ├── tracking/                   # ChapterRangeFormatter (ranges & gap calculation)
-│   └── tts/                        # TtsTextChunker & Google TTS helper
+│   ├── tts/                        # TtsTextChunker & Google TTS helper
+│   └── update/                     # SemanticVersion, GithubReleaseClient, ApkDownloader, AppUpdateManager
 ├── data/
 │   ├── db/                         # Room v2 AppDatabase, Migrations, Entities, Daos
 │   ├── preferences/                # DataStore SettingsRepository
 │   └── repository/                 # DownloadRepository, TrackerRepository, ReaderRepository
 ├── service/
 │   ├── DownloadService.kt          # Foreground dataSync downloader + tracker sync
-│   ├── TtsService.kt               # Foreground mediaPlayback TTS + MediaSession
-│   └── UpdateCheckWorker.kt        # Daily WorkManager background update checker
+│   ├── TtsService.kt               # Foreground mediaPlayback TTS + MediaSession + chapter pre-fetch
+│   ├── UpdateCheckWorker.kt        # Daily WorkManager background novel update checker
+│   └── AppUpdateWorker.kt          # Daily WorkManager background GitHub Releases checker
 └── ui/
-    ├── browse/                     # BrowseScreen, BrowseViewModel, AdBlockRulesScreen
+    ├── browse/                     # BrowseScreen, BrowseNovelScreen & ViewModels
     ├── components/                 # Reusable Material 3 cards, covers, shimmer, pills
     ├── downloads/                  # DownloadsScreen & DownloadsViewModel
     ├── library/                    # LibraryScreen, NovelDetailScreen & ViewModels
-    ├── navigation/                 # NavGraph (Browse, Library, Downloads, Settings)
-    ├── reader/                     # ReaderScreen & ReaderViewModel (Scroll/Page + TTS)
-    ├── settings/                   # SettingsScreen & SettingsViewModel
-    └── theme/                      # Material 3 Deep Indigo + Warm Amber theme
+    ├── navigation/                 # NavGraph (Browse, Library, Downloads, Settings) + global update dialog
+    ├── reader/                     # Modular QuickNovel-style Reader (TopBar, Footer, ActionBar, TTS Bar, Highlight, Sheets)
+    ├── settings/                   # SettingsScreen & SettingsViewModel (Themes, Storage, About & Updates)
+    ├── theme/                      # Material 3 + Red OLED / Purple OLED themes
+    └── update/                     # MarkdownRenderer & AppUpdateDialogHost
 ```
 
 ## Personal-Use Note

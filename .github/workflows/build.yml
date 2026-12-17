@@ -60,24 +60,37 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
             echo "path=$RUNNER_TEMP/release.jks" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
           else
+            echo "::warning::KEYSTORE_BASE64 secret is not configured. Release APKs will be signed with the debug keystore; in-place in-app upgrades require consistent signing keys across releases."
             echo "path=" >> "$GITHUB_OUTPUT"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Compute monotonic versionCode
+        id: version
+        run: |
+          VC=$((5 + GITHUB_RUN_NUMBER))
+          echo "code=${VC}" >> "$GITHUB_OUTPUT"
+          echo "Using VERSION_CODE=${VC}"
 
       - name: Build Debug APKs (default)
         if: inputs.build_type != 'release' && !startsWith(github.ref, 'refs/tags/v')
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.code }}
         run: gradle assembleDebug --stacktrace
 
       - name: Build Release APKs
         if: inputs.build_type == 'release' || startsWith(github.ref, 'refs/tags/v')
         env:
+          VERSION_CODE: ${{ steps.version.outputs.code }}
           KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --stacktrace
 
-      - name: Collect APK files
+      - name: Collect APKs and generate SHA-256 checksums
         id: prepare
         run: |
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
@@ -88,26 +101,39 @@ jobs:
           else
             TAG="v${VERSION}"
           fi
+          IS_PRERELEASE="false"
+          if [[ "${TAG}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
 
           mkdir -p dist-apks
           if [ -d app/build/outputs/apk/release ] && ls app/build/outputs/apk/release/*.apk >/dev/null 2>&1; then
-            cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist-apks/RanobesDL-${TAG}-arm64-v8a-release.apk"
-            cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "dist-apks/RanobesDL-${TAG}-armeabi-v7a-release.apk"
-            cp app/build/outputs/apk/release/app-universal-release.apk "dist-apks/RanobesDL-${TAG}-universal-release.apk"
+            cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist-apks/RanobesDL-${TAG}-arm64-v8a.apk"
+            cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "dist-apks/RanobesDL-${TAG}-armeabi-v7a.apk"
+            cp app/build/outputs/apk/release/app-universal-release.apk "dist-apks/RanobesDL-${TAG}-universal.apk"
           else
             cp app/build/outputs/apk/debug/app-arm64-v8a-debug.apk "dist-apks/RanobesDL-${TAG}-arm64-v8a-debug.apk"
             cp app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk "dist-apks/RanobesDL-${TAG}-armeabi-v7a-debug.apk"
             cp app/build/outputs/apk/debug/app-universal-debug.apk "dist-apks/RanobesDL-${TAG}-universal-debug.apk"
           fi
+
+          (
+            cd dist-apks
+            for apk in *.apk; do
+              sha256sum "$apk" > "${apk}.sha256"
+            done
+            sha256sum *.apk > checksums.sha256
+          )
           ls -lh dist-apks/
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: RanobesDL-apks
-          path: dist-apks/*.apk
+          path: dist-apks/*
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release)
@@ -115,5 +141,8 @@ jobs:
         with:
           tag_name: ${{ steps.prepare.outputs.tag }}
           name: Ranobes DL ${{ steps.prepare.outputs.tag }}
+          prerelease: ${{ steps.prepare.outputs.prerelease == 'true' }}
           generate_release_notes: true
-          files: dist-apks/*.apk
+          files: |
+            dist-apks/*.apk
+            dist-apks/*.sha256

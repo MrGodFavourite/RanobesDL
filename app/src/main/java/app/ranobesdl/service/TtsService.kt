@@ -36,6 +36,7 @@ import app.ranobesdl.core.reader.ReaderBlock
 import app.ranobesdl.core.tts.TtsEngineHelper
 import app.ranobesdl.core.tts.TtsSentence
 import app.ranobesdl.core.tts.TtsTextChunker
+import app.ranobesdl.data.repository.LoadedChapter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -99,8 +100,9 @@ data class TtsPlaybackState(
 /**
  * Foreground `mediaPlayback` service powering Text-to-Speech (modeled after QuickNovel):
  * - Sentence-level splitting with gapless `QUEUE_ADD` pre-queuing and exact highlight offsets
+ * - Background pre-fetch of the next chapter when nearing the end of the current chapter
  * - Prefers Google Speech Services (`com.google.android.tts`) with system fallback
- * - `MediaSessionCompat` + `MediaStyle` notification (prev/next chapter, play/pause, stop),
+ * - `MediaSessionCompat` + `MediaStyle` notification (Rewind | Stop | Pause/Play | Fast-Forward),
  *   lock-screen controls, and headset media buttons
  * - `AudioManager` focus (pauses on calls/transient loss, resumes after) + BecomingNoisy pause
  * - Partial WakeLock for reliable screen-off background playback
@@ -125,6 +127,8 @@ class TtsService : Service() {
 
     private var prevChapterUrl: String? = null
     private var nextChapterUrl: String? = null
+    private var prefetchedNextChapter: LoadedChapter? = null
+    private var prefetchJob: Job? = null
     private var pausedByAudioFocus: Boolean = false
     private var noisyReceiverRegistered: Boolean = false
     private var isLoadingChapter: Boolean = false
@@ -441,6 +445,11 @@ class TtsService : Service() {
         sentences = builtSentences
         prevChapterUrl = prevUrl
         nextChapterUrl = nextUrl
+        prefetchJob?.cancel()
+        prefetchJob = null
+        if (prefetchedNextChapter?.chapterUrl != nextUrl) {
+            prefetchedNextChapter = null
+        }
         isLoadingChapter = false
 
         val targetIdx = sentences.indexOfFirst { it.blockIndex >= startBlockIndex }
@@ -654,6 +663,9 @@ class TtsService : Service() {
         playbackGeneration++
         queuedThroughIndex = -1
         sleepTimerJob?.cancel()
+        prefetchJob?.cancel()
+        prefetchJob = null
+        prefetchedNextChapter = null
         tts?.stop()
         unregisterNoisyReceiver()
         abandonAudioFocus()
@@ -689,6 +701,7 @@ class TtsService : Service() {
         val gen = ++playbackGeneration
         val current = sentences[currentSentenceCursor]
         updateCurrentSentenceAndPersist()
+        maybePrefetchNextChapter(currentSentenceCursor)
 
         engine.speak(
             current.speakText,
@@ -720,7 +733,31 @@ class TtsService : Service() {
             currentSentenceCursor = idx
             updateCurrentSentenceAndPersist()
         }
+        maybePrefetchNextChapter(idx)
         tts?.let { enqueueNextSentenceIfNeeded(it, gen, idx + 1) }
+    }
+
+    private fun maybePrefetchNextChapter(sentenceIdx: Int) {
+        val st = _state.value
+        if (!st.autoContinue || st.sleepMode == TtsSleepMode.END_OF_CHAPTER) return
+        val targetUrl = nextChapterUrl
+        if (targetUrl.isNullOrBlank()) return
+        if (sentences.lastIndex - sentenceIdx > PREFETCH_LOOKAHEAD_SENTENCES) return
+        if (prefetchedNextChapter?.chapterUrl == targetUrl || prefetchJob?.isActive == true) return
+
+        prefetchJob = serviceScope.launch(Dispatchers.IO) {
+            runCatching {
+                container.readerRepository.loadChapter(
+                    novelId = st.novelId,
+                    chapterUrl = targetUrl,
+                    fallbackNovelTitle = st.novelTitle,
+                )
+            }.onSuccess { loaded ->
+                if (nextChapterUrl == targetUrl) {
+                    prefetchedNextChapter = loaded
+                }
+            }
+        }
     }
 
     private fun onUtteranceCompleted(gen: Long, idx: Int) {
@@ -756,6 +793,23 @@ class TtsService : Service() {
         playbackGeneration++
         queuedThroughIndex = -1
         tts?.stop()
+
+        val readyPrefetch = prefetchedNextChapter?.takeIf { it.chapterUrl == targetUrl }
+        if (readyPrefetch != null) {
+            prefetchedNextChapter = null
+            startChapter(
+                novelId = readyPrefetch.novelId,
+                novelTitle = readyPrefetch.novelTitle,
+                chapterUrl = readyPrefetch.chapterUrl,
+                chapterNumber = readyPrefetch.chapterNumber,
+                chapterTitle = readyPrefetch.title,
+                blocks = readyPrefetch.blocks,
+                startBlockIndex = 0,
+                prevUrl = readyPrefetch.prevChapterUrl,
+                nextUrl = readyPrefetch.nextChapterUrl,
+            )
+            return
+        }
 
         serviceScope.launch {
             try {
@@ -890,11 +944,11 @@ class TtsService : Service() {
             MediaMetadataCompat.Builder()
                 .putString(
                     MediaMetadataCompat.METADATA_KEY_TITLE,
-                    st.chapterTitle.ifBlank { getString(R.string.app_name) },
+                    st.novelTitle.ifBlank { getString(R.string.app_name) },
                 )
                 .putString(
                     MediaMetadataCompat.METADATA_KEY_ARTIST,
-                    st.novelTitle.ifBlank { getString(R.string.app_name) },
+                    st.chapterTitle.ifBlank { getString(R.string.tts_title) },
                 )
                 .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, -1L)
                 .build()
@@ -912,43 +966,43 @@ class TtsService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val prevChapterPending = serviceActionPendingIntent(901, ACTION_PREV_CHAPTER)
-        val playPausePending = serviceActionPendingIntent(902, ACTION_PLAY_PAUSE)
-        val nextChapterPending = serviceActionPendingIntent(903, ACTION_NEXT_CHAPTER)
-        val stopPending = serviceActionPendingIntent(904, ACTION_STOP)
+        val rewindPending = serviceActionPendingIntent(901, ACTION_PREV_SENTENCE)
+        val stopPending = serviceActionPendingIntent(902, ACTION_STOP)
+        val playPausePending = serviceActionPendingIntent(903, ACTION_PLAY_PAUSE)
+        val forwardPending = serviceActionPendingIntent(904, ACTION_NEXT_SENTENCE)
 
         val playPauseIcon = if (st.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val playPauseLabel = getString(if (st.isPlaying) R.string.tts_pause else R.string.tts_play)
 
         return NotificationCompat.Builder(this, DownloadNotifications.CHANNEL_TTS)
             .setSmallIcon(R.drawable.ic_stat_download)
-            .setContentTitle(st.chapterTitle.ifBlank { st.novelTitle.ifBlank { getString(R.string.app_name) } })
-            .setContentText(st.novelTitle.ifBlank { getString(R.string.tts_title) })
+            .setContentTitle(st.novelTitle.ifBlank { getString(R.string.app_name) })
+            .setContentText(st.chapterTitle.ifBlank { getString(R.string.tts_title) })
             .setContentIntent(openApp)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setOngoing(st.isPlaying)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .addAction(
-                android.R.drawable.ic_media_previous,
-                getString(R.string.tts_prev_chapter),
-                prevChapterPending,
-            )
-            .addAction(playPauseIcon, playPauseLabel, playPausePending)
-            .addAction(
-                android.R.drawable.ic_media_next,
-                getString(R.string.tts_next_chapter),
-                nextChapterPending,
+                android.R.drawable.ic_media_rew,
+                getString(R.string.tts_prev_sentence),
+                rewindPending,
             )
             .addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
                 getString(R.string.tts_stop),
                 stopPending,
             )
+            .addAction(playPauseIcon, playPauseLabel, playPausePending)
+            .addAction(
+                android.R.drawable.ic_media_ff,
+                getString(R.string.tts_next_sentence),
+                forwardPending,
+            )
             .setStyle(
                 MediaStyle()
                     .setMediaSession(mediaSession?.sessionToken)
-                    .setShowActionsInCompactView(0, 1, 2)
+                    .setShowActionsInCompactView(0, 2, 3)
                     .setShowCancelButton(true)
                     .setCancelButtonIntent(stopPending)
             )
@@ -986,6 +1040,8 @@ class TtsService : Service() {
     override fun onDestroy() {
         activeInstance = null
         sleepTimerJob?.cancel()
+        prefetchJob?.cancel()
+        prefetchedNextChapter = null
         unregisterNoisyReceiver()
         abandonAudioFocus()
         releaseWakeLock()
@@ -1001,6 +1057,8 @@ class TtsService : Service() {
     }
 
     companion object {
+        private const val PREFETCH_LOOKAHEAD_SENTENCES = 3
+
         private const val ACTION_PLAY_PAUSE = "app.ranobesdl.tts.PLAY_PAUSE"
         private const val ACTION_NEXT_CHAPTER = "app.ranobesdl.tts.NEXT_CHAPTER"
         private const val ACTION_PREV_CHAPTER = "app.ranobesdl.tts.PREV_CHAPTER"

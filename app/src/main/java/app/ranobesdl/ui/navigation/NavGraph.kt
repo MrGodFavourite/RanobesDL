@@ -56,6 +56,7 @@ import app.ranobesdl.ui.reader.ReaderScreen
 import app.ranobesdl.ui.reader.ReaderViewModel
 import app.ranobesdl.ui.settings.SettingsScreen
 import app.ranobesdl.ui.settings.SettingsViewModel
+import app.ranobesdl.ui.update.AppUpdateDialogHost
 
 enum class AppDestination(
     val route: String,
@@ -103,8 +104,14 @@ fun RanobesNavHost(
             settingsRepository = container.settingsRepository,
             downloadRepository = container.downloadRepository,
             trackerRepository = container.trackerRepository,
+            appUpdateManager = container.appUpdateManager,
         )
     )
+
+    // Throttled (12h) silent startup update check
+    LaunchedEffect(Unit) {
+        container.appUpdateManager.checkOnLaunchIfDue()
+    }
 
     fun navigateTopLevel(route: String) {
         navController.navigate(route) {
@@ -337,4 +344,7 @@ fun RanobesNavHost(
             }
         }
     }
+
+    // Global in-app update dialog host
+    AppUpdateDialogHost(appUpdateManager = container.appUpdateManager)
 }

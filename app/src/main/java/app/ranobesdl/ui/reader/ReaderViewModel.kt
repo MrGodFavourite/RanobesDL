@@ -36,13 +36,20 @@ sealed interface ReaderError {
 
 data class ReaderUiState(
     val isLoading: Boolean = true,
-    val chapter: LoadedChapter? = null,
+    val loadedChapters: List<LoadedChapter> = emptyList(),
+    val activeChapterIndex: Int = 0,
+    val isLoadingNextChapter: Boolean = false,
+    val nextChapterError: String? = null,
     val initialParagraphIndex: Int = 0,
     val initialScrollOffset: Int = 0,
     val currentParagraphIndex: Int = 0,
+    val progressPercent: Int = 0,
     val error: ReaderError? = null,
     val bookmarks: List<ReaderBookmarkEntity> = emptyList(),
-)
+) {
+    val chapter: LoadedChapter?
+        get() = loadedChapters.getOrNull(activeChapterIndex) ?: loadedChapters.firstOrNull()
+}
 
 class ReaderViewModel(
     private val readerRepository: ReaderRepository,
@@ -58,6 +65,7 @@ class ReaderViewModel(
     val ttsState: StateFlow<TtsPlaybackState> = TtsService.state
 
     private var loadJob: Job? = null
+    private var nextChapterJob: Job? = null
     private var bookmarksJob: Job? = null
     private var activeNovelId: Long? = null
     private var activeFallbackTitle: String = ""
@@ -80,12 +88,22 @@ class ReaderViewModel(
             }
         }
 
+        // If this chapter is already loaded in our continuous list, just switch active index
+        val existingIdx = _uiState.value.loadedChapters.indexOfFirst { it.chapterUrl == chapterUrl }
+        if (existingIdx >= 0 && startParagraphIndex == 0 && startScrollOffset == 0 && !_uiState.value.isLoading) {
+            _uiState.update { it.copy(activeChapterIndex = existingIdx) }
+            return
+        }
+
         loadJob?.cancel()
+        nextChapterJob?.cancel()
         loadJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isLoading = true,
                     error = null,
+                    isLoadingNextChapter = false,
+                    nextChapterError = null,
                     initialParagraphIndex = startParagraphIndex,
                     initialScrollOffset = startScrollOffset,
                     currentParagraphIndex = startParagraphIndex,
@@ -97,10 +115,17 @@ class ReaderViewModel(
                     chapterUrl = chapterUrl,
                     fallbackNovelTitle = fallbackNovelTitle,
                 )
+                val initialProgress = if (loaded.blocks.isEmpty()) {
+                    0
+                } else {
+                    (((startParagraphIndex + 1).toFloat() / loaded.blocks.size) * 100f).toInt().coerceIn(0, 100)
+                }
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        chapter = loaded,
+                        loadedChapters = listOf(loaded),
+                        activeChapterIndex = 0,
+                        progressPercent = initialProgress,
                         error = null,
                     )
                 }
@@ -125,29 +150,90 @@ class ReaderViewModel(
         }
     }
 
+    /**
+     * Appends the next chapter into [ReaderUiState.loadedChapters] for seamless QuickNovel-style
+     * continuous vertical scrolling.
+     */
+    fun loadNextChapterContinuously() {
+        val currentState = _uiState.value
+        if (currentState.isLoading || currentState.isLoadingNextChapter) return
+        val lastChapter = currentState.loadedChapters.lastOrNull() ?: return
+        val nextUrl = lastChapter.nextChapterUrl ?: return
+        if (currentState.loadedChapters.any { it.chapterUrl == nextUrl }) return
+
+        nextChapterJob?.cancel()
+        nextChapterJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingNextChapter = true, nextChapterError = null) }
+            try {
+                val nextLoaded = readerRepository.loadChapter(
+                    novelId = activeNovelId,
+                    chapterUrl = nextUrl,
+                    fallbackNovelTitle = lastChapter.novelTitle.ifBlank { activeFallbackTitle },
+                )
+                _uiState.update { state ->
+                    if (state.loadedChapters.any { it.chapterUrl == nextLoaded.chapterUrl }) {
+                        state.copy(isLoadingNextChapter = false, nextChapterError = null)
+                    } else {
+                        state.copy(
+                            loadedChapters = state.loadedChapters + nextLoaded,
+                            isLoadingNextChapter = false,
+                            nextChapterError = null,
+                        )
+                    }
+                }
+            } catch (e: ChallengeException) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingNextChapter = false,
+                        nextChapterError = "Security check required for next chapter.",
+                    )
+                }
+            } catch (_: NoInternetException) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingNextChapter = false,
+                        nextChapterError = "No internet connection.",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingNextChapter = false,
+                        nextChapterError = e.message ?: "Could not load next chapter.",
+                    )
+                }
+            }
+        }
+    }
+
     fun reloadCurrentChapter() {
         val currentUrl = _uiState.value.chapter?.chapterUrl ?: return
+        val para = _uiState.value.currentParagraphIndex
+        // Force full reload by clearing loadedChapters first
+        _uiState.update { it.copy(loadedChapters = emptyList()) }
         openChapter(
             novelId = activeNovelId,
             chapterUrl = currentUrl,
             fallbackNovelTitle = activeFallbackTitle,
-            startParagraphIndex = _uiState.value.currentParagraphIndex,
+            startParagraphIndex = para,
         )
     }
 
-    fun goToPreviousChapter() {
-        val prev = _uiState.value.chapter?.prevChapterUrl ?: return
-        openChapter(activeNovelId, prev, activeFallbackTitle)
-    }
-
-    fun goToNextChapter() {
-        val next = _uiState.value.chapter?.nextChapterUrl ?: return
-        openChapter(activeNovelId, next, activeFallbackTitle)
-    }
-
-    fun onScrollPositionChanged(paragraphIndex: Int, scrollOffset: Int) {
-        _uiState.update { it.copy(currentParagraphIndex = paragraphIndex) }
-        val chapter = _uiState.value.chapter ?: return
+    fun onScrollPositionChanged(
+        chapterIndex: Int,
+        paragraphIndex: Int,
+        scrollOffset: Int,
+        progressPercent: Int,
+    ) {
+        val chapters = _uiState.value.loadedChapters
+        val chapter = chapters.getOrNull(chapterIndex) ?: return
+        _uiState.update {
+            it.copy(
+                activeChapterIndex = chapterIndex,
+                currentParagraphIndex = paragraphIndex,
+                progressPercent = progressPercent,
+            )
+        }
         val novelId = chapter.novelId ?: return
         viewModelScope.launch {
             readerRepository.saveReadingPosition(
@@ -188,48 +274,65 @@ class ReaderViewModel(
         viewModelScope.launch { readerRepository.removeBookmark(bookmarkId) }
     }
 
-    // Appearance settings
+    // Reader settings
     fun setTheme(theme: ReaderTheme) = viewModelScope.launch { settingsRepository.setReaderTheme(theme) }
     fun setFont(font: ReaderFont) = viewModelScope.launch { settingsRepository.setReaderFont(font) }
     fun setFontSize(sizeSp: Int) = viewModelScope.launch { settingsRepository.setReaderFontSizeSp(sizeSp) }
     fun setLineSpacing(spacing: Float) = viewModelScope.launch { settingsRepository.setReaderLineSpacing(spacing) }
     fun setMarginDp(marginDp: Int) = viewModelScope.launch { settingsRepository.setReaderMarginDp(marginDp) }
+    fun setParagraphSpacingDp(spacingDp: Int) = viewModelScope.launch { settingsRepository.setReaderParagraphSpacingDp(spacingDp) }
+    fun setBoldText(enabled: Boolean) = viewModelScope.launch { settingsRepository.setReaderBoldText(enabled) }
+    fun setJustifyText(enabled: Boolean) = viewModelScope.launch { settingsRepository.setReaderJustifyText(enabled) }
     fun setMode(mode: ReaderMode) = viewModelScope.launch { settingsRepository.setReaderMode(mode) }
+    fun setKeepScreenOn(enabled: Boolean) = viewModelScope.launch { settingsRepository.setReaderKeepScreenOn(enabled) }
+    fun setImmersiveMode(enabled: Boolean) = viewModelScope.launch { settingsRepository.setReaderImmersiveMode(enabled) }
+    fun setTextSelectable(enabled: Boolean) = viewModelScope.launch { settingsRepository.setReaderTextSelectable(enabled) }
+    fun setVolumeKeyScroll(enabled: Boolean) = viewModelScope.launch { settingsRepository.setReaderVolumeKeyScroll(enabled) }
+    fun setShowClock(enabled: Boolean) = viewModelScope.launch { settingsRepository.setReaderShowClock(enabled) }
+    fun setShowProgress(enabled: Boolean) = viewModelScope.launch { settingsRepository.setReaderShowProgress(enabled) }
+    fun setShowBattery(enabled: Boolean) = viewModelScope.launch { settingsRepository.setReaderShowBattery(enabled) }
+    fun setShowChapterName(enabled: Boolean) = viewModelScope.launch { settingsRepository.setReaderShowChapterName(enabled) }
 
     // TTS controls
-    fun startTtsFromCurrentPosition(context: Context, blockIndex: Int? = null) {
-        val chapter = _uiState.value.chapter ?: return
+    fun startTtsFromCurrentPosition(context: Context, chapterIndex: Int? = null, blockIndex: Int? = null) {
+        val state = _uiState.value
+        val targetChapter = if (chapterIndex != null) {
+            state.loadedChapters.getOrNull(chapterIndex)
+        } else {
+            state.chapter
+        } ?: return
+
         TtsService.startAndPlay(
             context = context,
-            novelId = chapter.novelId,
-            novelTitle = chapter.novelTitle,
-            chapterUrl = chapter.chapterUrl,
-            chapterNumber = chapter.chapterNumber,
-            chapterTitle = chapter.title,
-            blocks = chapter.blocks,
-            startBlockIndex = blockIndex ?: _uiState.value.currentParagraphIndex,
-            prevUrl = chapter.prevChapterUrl,
-            nextUrl = chapter.nextChapterUrl,
+            novelId = targetChapter.novelId,
+            novelTitle = targetChapter.novelTitle,
+            chapterUrl = targetChapter.chapterUrl,
+            chapterNumber = targetChapter.chapterNumber,
+            chapterTitle = targetChapter.title,
+            blocks = targetChapter.blocks,
+            startBlockIndex = blockIndex ?: state.currentParagraphIndex,
+            prevUrl = targetChapter.prevChapterUrl,
+            nextUrl = targetChapter.nextChapterUrl,
         )
     }
 
     fun toggleTtsPlayPause(context: Context) {
         val st = ttsState.value
         val chapter = _uiState.value.chapter
-        if (!st.isActive || (chapter != null && st.chapterUrl != chapter.chapterUrl)) {
+        if (!st.isActive || (chapter != null && st.chapterUrl != chapter.chapterUrl && _uiState.value.loadedChapters.none { it.chapterUrl == st.chapterUrl })) {
             startTtsFromCurrentPosition(context)
         } else {
             TtsService.activeInstance?.togglePlayPause()
         }
     }
 
-    fun ttsJumpToBlock(context: Context, blockIndex: Int) {
+    fun ttsJumpToChapterBlock(context: Context, chapterIndex: Int, blockIndex: Int) {
+        val targetChapter = _uiState.value.loadedChapters.getOrNull(chapterIndex) ?: return
         val st = ttsState.value
-        val chapter = _uiState.value.chapter ?: return
-        if (st.isActive && st.chapterUrl == chapter.chapterUrl) {
+        if (st.isActive && st.chapterUrl == targetChapter.chapterUrl) {
             TtsService.activeInstance?.jumpToBlock(blockIndex)
         } else {
-            startTtsFromCurrentPosition(context, blockIndex = blockIndex)
+            startTtsFromCurrentPosition(context, chapterIndex = chapterIndex, blockIndex = blockIndex)
         }
     }
 

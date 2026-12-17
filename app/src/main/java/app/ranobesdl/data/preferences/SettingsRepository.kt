@@ -34,6 +34,7 @@ enum class ReaderTheme {
     LIGHT,
     SEPIA,
     DARK,
+    OLED_BLACK,
 }
 
 enum class ReaderFont {
@@ -58,21 +59,37 @@ data class UserSettings(
     val adBlockEnabled: Boolean = true,
     val openNovelInApp: Boolean = true,
     // Reader
-    val readerTheme: ReaderTheme = ReaderTheme.DARK,
+    val readerTheme: ReaderTheme = ReaderTheme.OLED_BLACK,
     val readerFont: ReaderFont = ReaderFont.SERIF,
-    val readerFontSizeSp: Int = 18,
+    val readerFontSizeSp: Int = 19,
     val readerLineSpacing: Float = 1.6f,
-    val readerMarginDp: Int = 20,
+    val readerMarginDp: Int = 18,
+    val readerParagraphSpacingDp: Int = 14,
+    val readerBoldText: Boolean = false,
+    val readerJustifyText: Boolean = false,
     val readerMode: ReaderMode = ReaderMode.SCROLL,
+    val readerKeepScreenOn: Boolean = true,
+    val readerImmersiveMode: Boolean = false,
+    val readerTextSelectable: Boolean = true,
+    val readerVolumeKeyScroll: Boolean = false,
+    val readerShowClock: Boolean = true,
+    val readerShowProgress: Boolean = true,
+    val readerShowBattery: Boolean = false,
+    val readerShowChapterName: Boolean = false,
     // TTS
     val ttsSpeed: Float = 1.0f,
     val ttsPitch: Float = 1.0f,
     val ttsVoiceName: String? = null,
     val ttsLanguageTag: String? = null,
     val ttsAutoContinue: Boolean = true,
-    // Updates
+    // Novel chapter updates
     val dailyUpdateCheckEnabled: Boolean = false,
     val lastBackgroundCheckAt: Long = 0L,
+    // App self-updater
+    val appUpdateAutoCheck: Boolean = true,
+    val appUpdateIncludePrereleases: Boolean = false,
+    val appUpdateLastCheckedAt: Long = 0L,
+    val appUpdateSkippedVersion: String? = null,
 ) {
     companion object {
         const val DEFAULT_BROWSER_URL = "https://ranobes.top/"
@@ -97,7 +114,18 @@ class SettingsRepository(private val context: Context) {
         val READER_FONT_SIZE_SP = intPreferencesKey("reader_font_size_sp")
         val READER_LINE_SPACING = floatPreferencesKey("reader_line_spacing")
         val READER_MARGIN_DP = intPreferencesKey("reader_margin_dp")
+        val READER_PARAGRAPH_SPACING_DP = intPreferencesKey("reader_paragraph_spacing_dp")
+        val READER_BOLD_TEXT = booleanPreferencesKey("reader_bold_text")
+        val READER_JUSTIFY_TEXT = booleanPreferencesKey("reader_justify_text")
         val READER_MODE = stringPreferencesKey("reader_mode")
+        val READER_KEEP_SCREEN_ON = booleanPreferencesKey("reader_keep_screen_on")
+        val READER_IMMERSIVE_MODE = booleanPreferencesKey("reader_immersive_mode")
+        val READER_TEXT_SELECTABLE = booleanPreferencesKey("reader_text_selectable")
+        val READER_VOLUME_KEY_SCROLL = booleanPreferencesKey("reader_volume_key_scroll")
+        val READER_SHOW_CLOCK = booleanPreferencesKey("reader_show_clock")
+        val READER_SHOW_PROGRESS = booleanPreferencesKey("reader_show_progress")
+        val READER_SHOW_BATTERY = booleanPreferencesKey("reader_show_battery")
+        val READER_SHOW_CHAPTER_NAME = booleanPreferencesKey("reader_show_chapter_name")
 
         val TTS_SPEED = floatPreferencesKey("tts_speed")
         val TTS_PITCH = floatPreferencesKey("tts_pitch")
@@ -107,6 +135,11 @@ class SettingsRepository(private val context: Context) {
 
         val DAILY_UPDATE_CHECK = booleanPreferencesKey("daily_update_check")
         val LAST_BG_CHECK_AT = longPreferencesKey("last_bg_check_at")
+
+        val APP_UPDATE_AUTO_CHECK = booleanPreferencesKey("app_update_auto_check")
+        val APP_UPDATE_INCLUDE_PRERELEASES = booleanPreferencesKey("app_update_include_prereleases")
+        val APP_UPDATE_LAST_CHECKED_AT = longPreferencesKey("app_update_last_checked_at")
+        val APP_UPDATE_SKIPPED_VERSION = stringPreferencesKey("app_update_skipped_version")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -122,14 +155,25 @@ class SettingsRepository(private val context: Context) {
             adBlockEnabled = prefs[Keys.ADBLOCK_ENABLED] ?: true,
             openNovelInApp = prefs[Keys.OPEN_NOVEL_IN_APP] ?: true,
             readerTheme = prefs[Keys.READER_THEME]?.let { runCatching { ReaderTheme.valueOf(it) }.getOrNull() }
-                ?: ReaderTheme.DARK,
+                ?: ReaderTheme.OLED_BLACK,
             readerFont = prefs[Keys.READER_FONT]?.let { runCatching { ReaderFont.valueOf(it) }.getOrNull() }
                 ?: ReaderFont.SERIF,
-            readerFontSizeSp = (prefs[Keys.READER_FONT_SIZE_SP] ?: 18).coerceIn(13, 32),
+            readerFontSizeSp = (prefs[Keys.READER_FONT_SIZE_SP] ?: 19).coerceIn(13, 32),
             readerLineSpacing = (prefs[Keys.READER_LINE_SPACING] ?: 1.6f).coerceIn(1.2f, 2.2f),
-            readerMarginDp = (prefs[Keys.READER_MARGIN_DP] ?: 20).coerceIn(8, 40),
+            readerMarginDp = (prefs[Keys.READER_MARGIN_DP] ?: 18).coerceIn(8, 40),
+            readerParagraphSpacingDp = (prefs[Keys.READER_PARAGRAPH_SPACING_DP] ?: 14).coerceIn(4, 28),
+            readerBoldText = prefs[Keys.READER_BOLD_TEXT] ?: false,
+            readerJustifyText = prefs[Keys.READER_JUSTIFY_TEXT] ?: false,
             readerMode = prefs[Keys.READER_MODE]?.let { runCatching { ReaderMode.valueOf(it) }.getOrNull() }
                 ?: ReaderMode.SCROLL,
+            readerKeepScreenOn = prefs[Keys.READER_KEEP_SCREEN_ON] ?: true,
+            readerImmersiveMode = prefs[Keys.READER_IMMERSIVE_MODE] ?: false,
+            readerTextSelectable = prefs[Keys.READER_TEXT_SELECTABLE] ?: true,
+            readerVolumeKeyScroll = prefs[Keys.READER_VOLUME_KEY_SCROLL] ?: false,
+            readerShowClock = prefs[Keys.READER_SHOW_CLOCK] ?: true,
+            readerShowProgress = prefs[Keys.READER_SHOW_PROGRESS] ?: true,
+            readerShowBattery = prefs[Keys.READER_SHOW_BATTERY] ?: false,
+            readerShowChapterName = prefs[Keys.READER_SHOW_CHAPTER_NAME] ?: false,
             ttsSpeed = (prefs[Keys.TTS_SPEED] ?: 1.0f).coerceIn(0.5f, 4.0f),
             ttsPitch = (prefs[Keys.TTS_PITCH] ?: 1.0f).coerceIn(0.5f, 2.0f),
             ttsVoiceName = prefs[Keys.TTS_VOICE_NAME],
@@ -137,6 +181,10 @@ class SettingsRepository(private val context: Context) {
             ttsAutoContinue = prefs[Keys.TTS_AUTO_CONTINUE] ?: true,
             dailyUpdateCheckEnabled = prefs[Keys.DAILY_UPDATE_CHECK] ?: false,
             lastBackgroundCheckAt = prefs[Keys.LAST_BG_CHECK_AT] ?: 0L,
+            appUpdateAutoCheck = prefs[Keys.APP_UPDATE_AUTO_CHECK] ?: true,
+            appUpdateIncludePrereleases = prefs[Keys.APP_UPDATE_INCLUDE_PRERELEASES] ?: false,
+            appUpdateLastCheckedAt = prefs[Keys.APP_UPDATE_LAST_CHECKED_AT] ?: 0L,
+            appUpdateSkippedVersion = prefs[Keys.APP_UPDATE_SKIPPED_VERSION],
         )
     }
 
@@ -203,8 +251,52 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.READER_MARGIN_DP] = marginDp.coerceIn(8, 40) }
     }
 
+    suspend fun setReaderParagraphSpacingDp(spacingDp: Int) {
+        context.dataStore.edit { it[Keys.READER_PARAGRAPH_SPACING_DP] = spacingDp.coerceIn(4, 28) }
+    }
+
+    suspend fun setReaderBoldText(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.READER_BOLD_TEXT] = enabled }
+    }
+
+    suspend fun setReaderJustifyText(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.READER_JUSTIFY_TEXT] = enabled }
+    }
+
     suspend fun setReaderMode(mode: ReaderMode) {
         context.dataStore.edit { it[Keys.READER_MODE] = mode.name }
+    }
+
+    suspend fun setReaderKeepScreenOn(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.READER_KEEP_SCREEN_ON] = enabled }
+    }
+
+    suspend fun setReaderImmersiveMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.READER_IMMERSIVE_MODE] = enabled }
+    }
+
+    suspend fun setReaderTextSelectable(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.READER_TEXT_SELECTABLE] = enabled }
+    }
+
+    suspend fun setReaderVolumeKeyScroll(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.READER_VOLUME_KEY_SCROLL] = enabled }
+    }
+
+    suspend fun setReaderShowClock(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.READER_SHOW_CLOCK] = enabled }
+    }
+
+    suspend fun setReaderShowProgress(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.READER_SHOW_PROGRESS] = enabled }
+    }
+
+    suspend fun setReaderShowBattery(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.READER_SHOW_BATTERY] = enabled }
+    }
+
+    suspend fun setReaderShowChapterName(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.READER_SHOW_CHAPTER_NAME] = enabled }
     }
 
     suspend fun setTtsSpeed(speed: Float) {
@@ -232,5 +324,24 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setLastBackgroundCheckAt(timestamp: Long) {
         context.dataStore.edit { it[Keys.LAST_BG_CHECK_AT] = timestamp }
+    }
+
+    suspend fun setAppUpdateAutoCheck(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.APP_UPDATE_AUTO_CHECK] = enabled }
+    }
+
+    suspend fun setAppUpdateIncludePrereleases(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.APP_UPDATE_INCLUDE_PRERELEASES] = enabled }
+    }
+
+    suspend fun setAppUpdateLastCheckedAt(timestamp: Long) {
+        context.dataStore.edit { it[Keys.APP_UPDATE_LAST_CHECKED_AT] = timestamp }
+    }
+
+    suspend fun setAppUpdateSkippedVersion(tag: String?) {
+        context.dataStore.edit { prefs ->
+            if (tag.isNullOrBlank()) prefs.remove(Keys.APP_UPDATE_SKIPPED_VERSION)
+            else prefs[Keys.APP_UPDATE_SKIPPED_VERSION] = tag
+        }
     }
 }

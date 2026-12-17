@@ -22,6 +22,8 @@ object DownloadNotifications {
     private const val ALERT_BASE_ID = 2000
     private const val UPDATE_SUMMARY_ID = 3001
     private const val UPDATE_CHALLENGE_ID = 3002
+    private const val APP_UPDATE_AVAILABLE_ID = 3003
+    private const val APP_UPDATE_PROGRESS_ID = 3004
 
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -227,6 +229,65 @@ object DownloadNotifications {
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(UPDATE_CHALLENGE_ID, notification)
+    }
+
+    fun postAppUpdateAvailable(context: Context, versionLabel: String) {
+        val openSettings = PendingIntent.getActivity(
+            context,
+            703,
+            Intent(context, MainActivity::class.java).apply {
+                putExtra(MainActivity.EXTRA_NAV_DEST, MainActivity.DEST_SETTINGS)
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setContentTitle(context.getString(R.string.notif_app_update_title, versionLabel))
+            .setContentText(context.getString(R.string.notif_app_update_text))
+            .setContentIntent(openSettings)
+            .setAutoCancel(true)
+            .build()
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(APP_UPDATE_AVAILABLE_ID, notification)
+    }
+
+    fun postAppUpdateProgress(context: Context, versionLabel: String, progressPercent: Int?) {
+        val openSettings = PendingIntent.getActivity(
+            context,
+            704,
+            Intent(context, MainActivity::class.java).apply {
+                putExtra(MainActivity.EXTRA_NAV_DEST, MainActivity.DEST_SETTINGS)
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val indeterminate = progressPercent == null
+        val pct = (progressPercent ?: 0).coerceIn(0, 100)
+        val contentText = if (indeterminate) {
+            context.getString(R.string.update_downloading_indeterminate)
+        } else {
+            context.getString(R.string.update_downloading, pct)
+        }
+        val notification = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setContentTitle(context.getString(R.string.notif_app_update_downloading, versionLabel))
+            .setContentText(contentText)
+            .setContentIntent(openSettings)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setProgress(100, pct, indeterminate)
+            .build()
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(APP_UPDATE_PROGRESS_ID, notification)
+    }
+
+    fun clearAppUpdateProgress(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(APP_UPDATE_PROGRESS_ID)
     }
 
     fun formatEta(seconds: Long?): String {
