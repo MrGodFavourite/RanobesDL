@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -74,6 +75,7 @@ enum class ReaderSettingsTab {
 /**
  * QuickNovel-style tabbed Reader Settings bottom sheet (Text | General | Voice).
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderSettingsSheet(
     settings: UserSettings,
@@ -462,6 +464,7 @@ private fun ToggleRow(
 /**
  * Combined Chapters + Bookmarks bottom sheet opened from the 4-icon bottom bar's chapter list icon.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChaptersAndBookmarksSheet(
     chapters: List<TrackedChapterEntity>,
