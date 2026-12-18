@@ -280,9 +280,6 @@ fun ReaderScreen(
                         fontFamily = fontFamily,
                         settings = settings,
                         onToggleOverlays = { showOverlays = !showOverlays },
-                        onTapParagraphWhileTtsOn = { chIdx, blockIdx ->
-                            viewModel.ttsJumpToChapterBlock(context, chIdx, blockIdx)
-                        },
                         onScrollPositionChanged = viewModel::onScrollPositionChanged,
                         onReachEndOfChapters = viewModel::loadNextChapterContinuously,
                         onRetryNextChapter = viewModel::loadNextChapterContinuously,
@@ -299,9 +296,6 @@ fun ReaderScreen(
                         fontFamily = fontFamily,
                         settings = settings,
                         onToggleOverlays = { showOverlays = !showOverlays },
-                        onTapParagraphWhileTtsOn = { blockIdx ->
-                            viewModel.ttsJumpToChapterBlock(context, state.activeChapterIndex, blockIdx)
-                        },
                         onPageParagraphChanged = { idx, pct ->
                             viewModel.onScrollPositionChanged(state.activeChapterIndex, idx, 0, pct)
                         },

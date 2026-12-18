@@ -326,16 +326,6 @@ class ReaderViewModel(
         }
     }
 
-    fun ttsJumpToChapterBlock(context: Context, chapterIndex: Int, blockIndex: Int) {
-        val targetChapter = _uiState.value.loadedChapters.getOrNull(chapterIndex) ?: return
-        val st = ttsState.value
-        if (st.isActive && st.chapterUrl == targetChapter.chapterUrl) {
-            TtsService.activeInstance?.jumpToBlock(blockIndex)
-        } else {
-            startTtsFromCurrentPosition(context, chapterIndex = chapterIndex, blockIndex = blockIndex)
-        }
-    }
-
     fun ttsPreviousSentence() {
         TtsService.activeInstance?.previousSentence()
     }

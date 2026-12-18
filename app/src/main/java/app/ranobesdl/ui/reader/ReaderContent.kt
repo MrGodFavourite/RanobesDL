@@ -114,7 +114,6 @@ fun ScrollReaderBody(
     fontFamily: FontFamily,
     settings: UserSettings,
     onToggleOverlays: () -> Unit,
-    onTapParagraphWhileTtsOn: (chapterIndex: Int, blockIndex: Int) -> Unit,
     onScrollPositionChanged: (chapterIndex: Int, paragraphIndex: Int, scrollOffset: Int, progressPercent: Int) -> Unit,
     onReachEndOfChapters: () -> Unit,
     onRetryNextChapter: () -> Unit,
@@ -291,13 +290,7 @@ fun ScrollReaderBody(
                             lineSpacing = settings.readerLineSpacing,
                             boldText = settings.readerBoldText,
                             justifyText = settings.readerJustifyText,
-                            onTap = {
-                                if (isTtsActive && item.block is ReaderBlock.Paragraph) {
-                                    onTapParagraphWhileTtsOn(item.chapterIndex, item.block.index)
-                                } else {
-                                    onToggleOverlays()
-                                }
-                            },
+                            onTap = onToggleOverlays,
                         )
                     }
                 }
@@ -382,7 +375,6 @@ fun PagedReaderBody(
     fontFamily: FontFamily,
     settings: UserSettings,
     onToggleOverlays: () -> Unit,
-    onTapParagraphWhileTtsOn: (Int) -> Unit,
     onPageParagraphChanged: (paragraphIndex: Int, progressPercent: Int) -> Unit,
 ) {
     val charsPerPage = (1150 * (18f / settings.readerFontSizeSp.coerceAtLeast(13))).roundToInt().coerceIn(450, 1600)
@@ -479,13 +471,7 @@ fun PagedReaderBody(
                         lineSpacing = settings.readerLineSpacing,
                         boldText = settings.readerBoldText,
                         justifyText = settings.readerJustifyText,
-                        onTap = {
-                            if (isTtsActive && block is ReaderBlock.Paragraph) {
-                                onTapParagraphWhileTtsOn(block.index)
-                            } else {
-                                onToggleOverlays()
-                            }
-                        },
+                        onTap = onToggleOverlays,
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
