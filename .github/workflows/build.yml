@@ -8,24 +8,31 @@ on:
     branches: [main, master]
   workflow_dispatch:
     inputs:
-      build_type:
-        description: 'Build type (debug by default; release uses keystore secrets if set)'
-        required: false
-        default: 'debug'
-        type: choice
-        options:
-          - debug
-          - release
-      create_release:
-        description: 'Publish a GitHub Release (release builds or tags)'
-        required: false
-        default: false
+      run_tests:
+        description: 'Run unit tests (check) before building'
         type: boolean
+        default: true
+      build_apk:
+        description: 'Build APK (turn off to only run the check)'
+        type: boolean
+        default: true
+      build_type:
+        description: 'Build type'
+        type: choice
+        options: [debug, release]
+        default: debug
+      create_release:
+        description: 'Publish a GitHub Release'
+        type: boolean
+        default: false
       release_tag:
-        description: 'Release tag (e.g. v3.2.0; leave empty to use app versionName)'
-        required: false
-        default: ''
+        description: 'Release tag, e.g. v3.2.0 (empty = app version)'
         type: string
+        default: ''
+      prerelease:
+        description: 'Mark the release as pre-release'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -49,11 +56,12 @@ jobs:
           gradle-version: '8.9'
 
       - name: Run unit tests
+        if: github.event_name != 'workflow_dispatch' || inputs.run_tests
         run: gradle testDebugUnitTest --stacktrace
 
       - name: Decode release keystore (if secrets are configured)
         id: keystore
-        if: inputs.build_type == 'release' || startsWith(github.ref, 'refs/tags/v')
+        if: (github.event_name != 'workflow_dispatch' || inputs.build_apk) && (inputs.build_type == 'release' || startsWith(github.ref, 'refs/tags/v'))
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
@@ -68,6 +76,7 @@ jobs:
           fi
 
       - name: Compute monotonic versionCode
+        if: github.event_name != 'workflow_dispatch' || inputs.build_apk
         id: version
         run: |
           VC=$((5 + GITHUB_RUN_NUMBER))
@@ -75,13 +84,13 @@ jobs:
           echo "Using VERSION_CODE=${VC}"
 
       - name: Build Debug APKs (default)
-        if: inputs.build_type != 'release' && !startsWith(github.ref, 'refs/tags/v')
+        if: (github.event_name != 'workflow_dispatch' || inputs.build_apk) && inputs.build_type != 'release' && !startsWith(github.ref, 'refs/tags/v')
         env:
           VERSION_CODE: ${{ steps.version.outputs.code }}
         run: gradle assembleDebug --stacktrace
 
       - name: Build Release APKs
-        if: inputs.build_type == 'release' || startsWith(github.ref, 'refs/tags/v')
+        if: (github.event_name != 'workflow_dispatch' || inputs.build_apk) && (inputs.build_type == 'release' || startsWith(github.ref, 'refs/tags/v'))
         env:
           VERSION_CODE: ${{ steps.version.outputs.code }}
           KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
@@ -91,13 +100,16 @@ jobs:
         run: gradle assembleRelease --stacktrace
 
       - name: Collect APKs and generate SHA-256 checksums
+        if: github.event_name != 'workflow_dispatch' || inputs.build_apk
         id: prepare
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${{ inputs.release_tag }}" ]]; then
-            TAG="${{ inputs.release_tag }}"
+          elif [[ -n "$RELEASE_TAG" ]]; then
+            TAG="$RELEASE_TAG"
           else
             TAG="v${VERSION}"
           fi
@@ -130,18 +142,19 @@ jobs:
           ls -lh dist-apks/
 
       - name: Upload APK artifacts
+        if: github.event_name != 'workflow_dispatch' || inputs.build_apk
         uses: actions/upload-artifact@v4
         with:
           name: RanobesDL-apks
           path: dist-apks/*
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release)
+        if: startsWith(github.ref, 'refs/tags/v') || (inputs.create_release && inputs.build_apk)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.prepare.outputs.tag }}
           name: Ranobes DL ${{ steps.prepare.outputs.tag }}
-          prerelease: ${{ steps.prepare.outputs.prerelease == 'true' }}
+          prerelease: ${{ inputs.prerelease || steps.prepare.outputs.prerelease == 'true' }}
           generate_release_notes: true
           files: |
             dist-apks/*.apk
