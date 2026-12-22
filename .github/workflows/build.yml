@@ -24,6 +24,10 @@ on:
         description: 'Release tag, e.g. v3.2.0 (empty = app version)'
         type: string
         default: ''
+      release_notes:
+        description: 'Your own description (optional, use \\n for a new line)'
+        type: string
+        default: ''
       prerelease:
         description: 'Mark the release as pre-release'
         type: boolean
@@ -38,6 +42,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history and tags, needed for the change list
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -143,6 +149,26 @@ jobs:
           name: RanobesDL-apks
           path: dist-apks/*
 
+      - name: Write release description
+        if: startsWith(github.ref, 'refs/tags/v') || (inputs.create_release && inputs.build_apk)
+        env:
+          NOTES: ${{ inputs.release_notes }}
+          TAG: ${{ steps.prepare.outputs.tag }}
+        run: |
+          PREV=$(git describe --tags --abbrev=0 --match 'v*' --exclude "$TAG" HEAD 2>/dev/null || true)
+          {
+            if [ -n "$NOTES" ]; then
+              printf '%s\n\n' "${NOTES//\\n/$'\n'}"
+            fi
+            echo "## Changes"
+            if [ -n "$PREV" ]; then
+              git log --no-merges --pretty='- %s' "$PREV..HEAD"
+            else
+              git log --no-merges --pretty='- %s' -20
+            fi
+          } > release-notes.md
+          cat release-notes.md
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || (inputs.create_release && inputs.build_apk)
         uses: softprops/action-gh-release@v2
@@ -150,6 +176,7 @@ jobs:
           tag_name: ${{ steps.prepare.outputs.tag }}
           name: Ranobes DL ${{ steps.prepare.outputs.tag }}
           prerelease: ${{ inputs.prerelease || steps.prepare.outputs.prerelease == 'true' }}
+          body_path: release-notes.md
           generate_release_notes: true
           files: |
             dist-apks/*.apk
