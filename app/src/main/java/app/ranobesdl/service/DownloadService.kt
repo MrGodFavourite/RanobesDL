@@ -50,6 +50,10 @@ class DownloadService : Service() {
     @Volatile
     private var activeJobId: Long = -1L
 
+    /** Added to the request delay each time the site pushes back; reset for every job. */
+    @Volatile
+    private var slowdownMs: Long = 0L
+
     @Volatile
     private var pauseRequestedForJobId: Long = -1L
 
@@ -142,6 +146,7 @@ class DownloadService : Service() {
         val tracker = container.trackerRepository
         val settings = container.settingsRepository.current()
         val jobId = initialJob.id
+        slowdownMs = 0L
 
         try {
             storage.checkStorageSpace()
@@ -578,7 +583,7 @@ class DownloadService : Service() {
             val genBefore = client.networkGeneration.value
             try {
                 val body = client.get(url)
-                delay(delayMs)
+                delay(delayMs + slowdownMs)
                 return body
             } catch (e: NoInternetException) {
                 if (++reconnectTries > 3) throw e
@@ -602,6 +607,7 @@ class DownloadService : Service() {
                 captchaTries = 0
                 dao.updateStatus(jobId, restoreStatus, detail = null)
             } catch (e: ChallengeException) {
+                slowDown()
                 if (++captchaTries > 3) {
                     throw IOException("Still blocked after 3 security checks")
                 }
@@ -635,6 +641,7 @@ class DownloadService : Service() {
                     CaptchaWaitOutcome.CANCELLED -> throw CaptchaCancelled()
                 }
             } catch (e: RateLimitException) {
+                slowDown()
                 if (++rateTries > 5) {
                     throw IOException(getString(R.string.error_rate_limited))
                 }
@@ -661,6 +668,10 @@ class DownloadService : Service() {
                 dao.updateStatus(jobId, restoreStatus, detail = null)
             }
         }
+    }
+
+    private fun slowDown() {
+        slowdownMs = (slowdownMs + 1_000L).coerceAtMost(8_000L)
     }
 
     private fun startForegroundSafe(

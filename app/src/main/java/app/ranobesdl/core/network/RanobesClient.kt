@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import kotlinx.coroutines.delay
@@ -45,35 +47,64 @@ object UserAgentProvider {
 class WebViewCookieJar : CookieJar {
     private val cm get() = CookieManager.getInstance()
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     @Volatile
-    private var clearingUntilMs: Long = 0L
+    private var clearing = false
 
     /**
-     * Clears all stored WebView/OkHttp cookies (including HttpOnly IP-bound clearance cookies
-     * such as cf_clearance) without blocking the calling thread.
+     * Clears WebView/OkHttp cookies (including IP-bound security check cookies such as
+     * cf_clearance) but keeps the site login, so switching network does not sign the user out.
+     * Runs on the main thread so overlapping network callbacks cannot interleave.
      */
-    fun clearAll() {
-        clearingUntilMs = System.currentTimeMillis() + 500L
-        runCatching {
-            val manager = cm
-            manager.removeAllCookies {
-                clearingUntilMs = 0L
-                runCatching { manager.flush() }
-            }
-            manager.flush()
+    fun clearSessionKeepingLogin() {
+        mainHandler.post {
+            // A clear already in progress has saved the login; reading now could find nothing.
+            if (clearing) return@post
+            runCatching {
+                val manager = cm
+                val login = LOGIN_SITES.associateWith { site ->
+                    manager.getCookie(site).orEmpty()
+                        .split(";")
+                        .map { it.trim() }
+                        .filter { it.substringBefore('=') in LOGIN_COOKIES }
+                }
+                clearing = true
+                manager.removeAllCookies {
+                    login.forEach { (site, cookies) ->
+                        val domain = site.removePrefix("https://")
+                        cookies.forEach { cookie ->
+                            manager.setCookie(
+                                site,
+                                "$cookie; Domain=$domain; Path=/; Max-Age=$LOGIN_MAX_AGE_SEC; Secure; HttpOnly",
+                            )
+                        }
+                    }
+                    manager.flush()
+                    clearing = false
+                }
+            }.onFailure { clearing = false }
         }
     }
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-        if (System.currentTimeMillis() < clearingUntilMs) return
+        if (clearing) return
         cookies.forEach { cm.setCookie(url.toString(), it.toString()) }
         cm.flush()
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
-        if (System.currentTimeMillis() < clearingUntilMs) return emptyList()
+        if (clearing) return emptyList()
         val raw = cm.getCookie(url.toString()) ?: return emptyList()
         return raw.split(";").mapNotNull { Cookie.parse(url, it.trim()) }
+    }
+
+    private companion object {
+        val LOGIN_SITES = listOf("https://ranobes.top", "https://ranobes.net", "https://ranobes.com")
+
+        // DataLife Engine (the site's CMS) "remember me" cookies.
+        val LOGIN_COOKIES = setOf("dle_user_id", "dle_password", "dle_hash")
+        const val LOGIN_MAX_AGE_SEC = 60L * 60L * 24L * 365L
     }
 }
 
@@ -172,13 +203,13 @@ class RanobesClient(
     }
 
     /**
-     * Resets pooled connections and clears IP-bound cookies (e.g. after toggling Airplane Mode
+     * Resets pooled connections and clears IP-bound cookies, keeping the login (e.g. after toggling Airplane Mode
      * to get a new SIM IP), then bumps [networkGeneration] so active screens and downloads retry.
      */
     fun resetSession(clearCookies: Boolean = true) {
         evictConnections()
         if (clearCookies) {
-            cookieJar.clearAll()
+            cookieJar.clearSessionKeepingLogin()
         }
         _networkGeneration.value = _networkGeneration.value + 1L
     }
