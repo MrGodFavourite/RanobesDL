@@ -108,8 +108,11 @@ class CaptchaActivity : ComponentActivity() {
         lifecycleScope.launch {
             ranobesClient.networkGeneration.drop(1).collect {
                 if (!finished) {
-                    delay(1200L)
+                    // Give the new mobile connection time to come up.
+                    delay(3000L)
                     webView?.let { wv ->
+                        // The site may remember the limit in page storage.
+                        wv.evaluateJavascript("try{localStorage.clear();sessionStorage.clear()}catch(e){}", null)
                         wv.clearCache(true)
                         wv.loadUrl(url)
                     }
@@ -147,11 +150,8 @@ class CaptchaActivity : ComponentActivity() {
                             actions = {
                                 IconButton(
                                     onClick = {
-                                        ranobesClient.evictConnections()
-                                        webView?.let { wv ->
-                                            wv.clearCache(true)
-                                            wv.loadUrl(url)
-                                        }
+                                        // Full reset; the collector above then reloads the page.
+                                        ranobesClient.resetSession()
                                     },
                                 ) {
                                     Icon(

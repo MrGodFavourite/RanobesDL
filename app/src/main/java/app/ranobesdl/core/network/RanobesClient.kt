@@ -49,52 +49,37 @@ class WebViewCookieJar : CookieJar {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    @Volatile
-    private var clearing = false
-
     /**
-     * Clears WebView/OkHttp cookies (including IP-bound security check cookies such as
-     * cf_clearance) but keeps the site login, so switching network does not sign the user out.
-     * Runs on the main thread so overlapping network callbacks cannot interleave.
+     * Expires IP-bound and session cookies one by one after a network switch.
+     * Login cookies are never read back, rewritten or removed.
      */
     fun clearSessionKeepingLogin() {
         mainHandler.post {
-            // A clear already in progress has saved the login; reading now could find nothing.
-            if (clearing) return@post
             runCatching {
                 val manager = cm
-                val login = LOGIN_SITES.associateWith { site ->
+                LOGIN_SITES.forEach { site ->
+                    val host = site.removePrefix("https://")
                     manager.getCookie(site).orEmpty()
                         .split(";")
-                        .map { it.trim() }
-                        .filter { it.substringBefore('=') in LOGIN_COOKIES }
-                }
-                clearing = true
-                manager.removeAllCookies {
-                    login.forEach { (site, cookies) ->
-                        val domain = site.removePrefix("https://")
-                        cookies.forEach { cookie ->
-                            manager.setCookie(
-                                site,
-                                "$cookie; Domain=$domain; Path=/; Max-Age=$LOGIN_MAX_AGE_SEC; Secure; HttpOnly",
-                            )
+                        .map { it.substringBefore('=').trim() }
+                        .filter { it.isNotEmpty() && it !in LOGIN_COOKIES }
+                        .forEach { name ->
+                            listOf("", "; Domain=$host", "; Domain=www.$host").forEach { domain ->
+                                manager.setCookie(site, "$name=; Max-Age=0; Path=/; Secure$domain")
+                            }
                         }
-                    }
-                    manager.flush()
-                    clearing = false
                 }
-            }.onFailure { clearing = false }
+                manager.flush()
+            }
         }
     }
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-        if (clearing) return
         cookies.forEach { cm.setCookie(url.toString(), it.toString()) }
         cm.flush()
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
-        if (clearing) return emptyList()
         val raw = cm.getCookie(url.toString()) ?: return emptyList()
         return raw.split(";").mapNotNull { Cookie.parse(url, it.trim()) }
     }
@@ -104,7 +89,6 @@ class WebViewCookieJar : CookieJar {
 
         // DataLife Engine (the site's CMS) "remember me" cookies.
         val LOGIN_COOKIES = setOf("dle_user_id", "dle_password", "dle_hash")
-        const val LOGIN_MAX_AGE_SEC = 60L * 60L * 24L * 365L
     }
 }
 
