@@ -28,6 +28,12 @@
 | 🎨 **Themes** | System, Light, Dark, Red OLED and Purple OLED |
 | 🔄 **Updates** | In-app updates from GitHub Releases with SHA-256 verification |
 
+## 📸 Screenshots
+
+| Browse | Library | Downloads | Settings |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/screenshots/browse.jpg" alt="Browse screen" width="200" /> | <img src="docs/screenshots/library.jpg" alt="Library screen" width="200" /> | <img src="docs/screenshots/downloads.jpg" alt="Downloads screen" width="200" /> | <img src="docs/screenshots/settings.jpg" alt="Settings screen" width="200" /> |
+
 ## 📲 Install
 
 1. Open the [latest release](https://github.com/MrGodFavourite/RanobesDL/releases/latest).
