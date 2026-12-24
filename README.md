@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" alt="Ranobes DL logo" width="120" />
+<img src="docs/assets/logo.svg" alt="Ranobes DL logo" width="96" height="96" />
 
 # Ranobes DL
 
